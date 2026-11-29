@@ -100,3 +100,28 @@ test("live catalogue checks hardware fit and controls engine transfers", async (
   await expect(page.getByText("Not downloaded", { exact: true })).toBeVisible();
   await expect(page.getByRole("progressbar")).toHaveCount(0);
 });
+
+test("choosing a project enables browsing its files and sets the run folder", async ({
+  page,
+}) => {
+  await page.goto(
+    "/iframe.html?id=ulei-engine--replay&globals=locale:en;mode:dark",
+  );
+  const nav = page.getByRole("navigation");
+  await nav.getByRole("button", { name: "Files", exact: true }).click();
+  await expect(
+    page.getByText("Choose a folder to open its project files."),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Choose folder" }).click();
+  await page.getByRole("button", { name: "docs", exact: true }).click();
+  await page.getByRole("button", { name: "child.txt", exact: true }).click();
+  await expect(
+    page.getByText("Fixture content of docs/child.txt"),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Up one level" }).click();
+  await expect(page.getByRole("button", { name: "README.md" })).toBeVisible();
+  await nav.getByRole("button", { name: "Run", exact: true }).click();
+  await expect(
+    page.getByRole("textbox", { name: "Project folder" }),
+  ).toHaveValue("/tmp/ulei-fixture");
+});

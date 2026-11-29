@@ -26,8 +26,17 @@ export type LocalCatalogueItem = {
 };
 type TaskOperation = { operation: "start" | "cancel"; id: string };
 
+export type ProjectListing = {
+  entries: Array<{ name: string; directory: boolean }>;
+  truncated: boolean;
+};
+export type ProjectPreview = { text: string; truncated: boolean };
+
 export interface LiveEngine {
   inventory(): Promise<Inventory>;
+  pickProject(): Promise<string | null>;
+  listProject(path: string): Promise<ProjectListing>;
+  readProject(path: string): Promise<ProjectPreview>;
   localModels(): Promise<LocalModelStatus[]>;
   modelCatalogue(query: string, fits: boolean): Promise<LocalCatalogueItem[]>;
   transferModel(
@@ -45,6 +54,9 @@ function taskOperation(operation: TaskOperation["operation"], id: string) {
 }
 
 export const tauriEngine: LiveEngine = {
+  pickProject: () => invoke("studio_pick_project"),
+  listProject: (path) => invoke("studio_list_project", { path }),
+  readProject: (path) => invoke("studio_read_project", { path }),
   inventory: () =>
     invoke("studio_request", { request: { operation: "inventory" } }),
   localModels: () =>
