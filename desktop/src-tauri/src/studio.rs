@@ -105,6 +105,19 @@ pub enum Operation {
         changes: Value,
     },
     ProviderKeys,
+    SshCheck {
+        input: Value,
+    },
+    McpServers,
+    SaveMcp {
+        input: Value,
+    },
+    CheckMcp {
+        name: String,
+    },
+    RemoveMcp {
+        name: String,
+    },
     SaveProviderKey {
         name: String,
         value: String,
@@ -255,7 +268,10 @@ pub async fn studio_request(
     tauri::async_runtime::spawn_blocking(move || {
         let timeout = if matches!(
             &request,
-            Operation::OllamaControl { .. } | Operation::DeleteModel { .. }
+            Operation::OllamaControl { .. }
+                | Operation::DeleteModel { .. }
+                | Operation::SshCheck { .. }
+                | Operation::CheckMcp { .. }
         ) {
             65
         } else {
@@ -332,6 +348,42 @@ pub async fn studio_request(
                     .bearer_auth(&token),
                 serde_json::json!({ "name": name }),
             ),
+            Operation::SshCheck { input } => send_json(
+                client
+                    .post(format!("{base}/api/v1/ssh/check"))
+                    .bearer_auth(&token),
+                input,
+            ),
+            Operation::McpServers => read_json(
+                client
+                    .get(format!("{base}/api/v1/mcp/servers"))
+                    .bearer_auth(&token)
+                    .send(),
+            ),
+            Operation::SaveMcp { input } => send_json(
+                client
+                    .post(format!("{base}/api/v1/mcp/servers"))
+                    .bearer_auth(&token),
+                input,
+            ),
+            Operation::CheckMcp { name } => {
+                let route = named_route("/api/v1/mcp/servers", &name)?;
+                read_json(
+                    client
+                        .post(format!("{base}{route}/check"))
+                        .bearer_auth(&token)
+                        .send(),
+                )
+            }
+            Operation::RemoveMcp { name } => {
+                let route = named_route("/api/v1/mcp/servers", &name)?;
+                read_json(
+                    client
+                        .delete(format!("{base}{route}"))
+                        .bearer_auth(&token)
+                        .send(),
+                )
+            }
             Operation::LocalModels => read_json(
                 client
                     .get(format!("{base}/api/v1/models/local"))

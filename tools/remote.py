@@ -68,13 +68,15 @@ class RemoteManager:
                 "-o",
                 "StrictHostKeyChecking=accept-new",
                 "-o",
+                "BatchMode=yes",
+                "-o",
                 "ConnectTimeout=10",
                 "-p",
                 str(d.port),
             ]
             if d.key_path:
                 ssh_cmd.extend(["-i", d.key_path])
-            ssh_cmd.append(f"{d.user}@{d.host}")
+            ssh_cmd.extend(["--", f"{d.user}@{d.host}"])
             ssh_cmd.append(command)
             try:
                 r = subprocess.run(

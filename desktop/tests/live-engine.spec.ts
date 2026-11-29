@@ -147,3 +147,27 @@ test("live settings save launch limits and a hidden provider key", async ({
   await expect(page.getByRole("button", { name: "Remove key" })).toBeVisible();
   await expect(page.getByText("fixture-not-real")).toHaveCount(0);
 });
+
+test("live settings invoke SSH and inspect an HTTP MCP server", async ({
+  page,
+}) => {
+  await page.goto(
+    "/iframe.html?id=ulei-engine--replay&globals=locale:en;mode:dark",
+  );
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: "Settings" })
+    .click();
+  await page.getByLabel("Host", { exact: true }).fill("fixture.local");
+  await page.getByLabel("Command", { exact: true }).fill("pwd");
+  await page
+    .getByRole("main")
+    .getByRole("button", { name: "Run", exact: true })
+    .click();
+  await expect(page.getByText("Fixture connection is ready.")).toBeVisible();
+  await page.getByLabel("Server name").fill("notes");
+  await page.getByLabel("Server address").fill("http://127.0.0.1:7337/mcp");
+  await page.getByRole("button", { name: "Save server" }).click();
+  await page.getByRole("button", { name: "Check connection" }).click();
+  await expect(page.getByText("fixture_list")).toBeVisible();
+});

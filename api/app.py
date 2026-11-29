@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from api.bus import EventBus
+from api.connections import configured_servers, connections_router
 from api.hive import TaskBook, list_agents, list_swarms, load_hive_config
 from api.local_models import RuntimeController, local_runtime_router
 from api.preferences import preferences_router, read_preferences, role_config
@@ -93,24 +94,46 @@ class Engine:
             handle.cancel.set()
 
     def _run_with_preferences(self, task, publish, cancel, timeout_s) -> None:
+        from contextlib import ExitStack
+
+        from core.mcp_client import open_client
+
         settings = load_user_settings()
         preferences = read_preferences(settings)
         power = PowerManager()
         if preferences.keep_awake:
             power.start("display" if preferences.keep_display else "system")
         try:
-            engine_runner(
-                task,
-                publish,
-                cancel,
-                timeout_s,
-                api_keys=load_keys_from_env(),
-                config=role_config(self.cfg, settings),
-                max_steps=preferences.max_steps,
-                shell_timeout=preferences.shell_timeout,
-                prepare_local=self.runtime.ensure_running if self.runtime else None,
-                ollama_base=self.runtime.runtime.base_url if self.runtime else None,
-            )
+            with ExitStack() as stack:
+                config = role_config(self.cfg, settings)
+                selected = next(
+                    (swarm.steps for swarm in list_swarms(config) if swarm.id == task.pipeline), []
+                )
+                role_settings = config.get("agents") or {}
+                servers = configured_servers(settings)
+                used = {
+                    name
+                    for role in selected
+                    for name in (role_settings.get(role, {}).get("mcp") or [])
+                }
+                clients = {}
+                for name in sorted(used & servers.keys()):
+                    client = open_client(servers[name])
+                    stack.callback(client.close)
+                    clients[name] = client
+                engine_runner(
+                    task,
+                    publish,
+                    cancel,
+                    timeout_s,
+                    api_keys=load_keys_from_env(),
+                    config=config,
+                    mcp_clients=clients,
+                    max_steps=preferences.max_steps,
+                    shell_timeout=preferences.shell_timeout,
+                    prepare_local=self.runtime.ensure_running if self.runtime else None,
+                    ollama_base=self.runtime.runtime.base_url if self.runtime else None,
+                )
         finally:
             power.stop()
 
@@ -156,6 +179,7 @@ def create_app(
     app.state.engine = engine
     if token:
         app.include_router(preferences_router(cfg))
+        app.include_router(connections_router())
         app.include_router(local_runtime_router(runtime, downloads))
 
     @app.get("/api/v1/health")

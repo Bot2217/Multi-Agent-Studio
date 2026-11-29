@@ -207,8 +207,9 @@ def _mcp_tools(raw: dict, clients) -> dict:
 
     tools = {}
     for name in raw.get("mcp") or []:
-        client = clients[str(name)]
-        tools.update(tool_callables(str(name), client))
+        client = clients.get(str(name))
+        if client is not None:
+            tools.update(tool_callables(str(name), client))
     return tools
 
 
