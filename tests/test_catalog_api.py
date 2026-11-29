@@ -120,3 +120,27 @@ def _wait_state(manager: DownloadManager, name: str, action: str, wanted: str):
         time.sleep(0.01)
     assert status is not None and status.state == wanted
     return status
+
+
+def test_http_cancel_a_paused_namespaced_model():
+    def pull(name, on_progress, cancel):
+        assert name == "team/model:7b"
+        on_progress("pulling", 1, 4)
+        while not cancel():
+            time.sleep(0.005)
+        raise LocalRuntimeError("download_failed")
+
+    manager = DownloadManager(pull)
+    client = TestClient(create_app(config=load_config(), downloads=manager))
+    url = "/api/v1/models/local/team/model:7b"
+    assert client.post(f"{url}/pull").status_code == 202
+    assert client.post(f"{url}/pause").status_code == 202
+    deadline = time.monotonic() + 2
+    while manager.status("team/model:7b").state != "paused" and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert manager.status("team/model:7b").state == "paused"
+
+    result = client.post(f"{url}/cancel")
+    assert result.status_code == 202
+    assert result.json()["state"] == "missing"
+    assert client.post(f"{url}/resume").json()["state"] == "missing"
