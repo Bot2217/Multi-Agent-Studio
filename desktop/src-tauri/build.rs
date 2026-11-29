@@ -4,6 +4,9 @@ fn main() {
             "studio_config",
             "studio_request",
             "studio_events",
+            "studio_pick_project",
+            "studio_list_project",
+            "studio_read_project",
         ]),
     ))
     .expect("failed to build Tauri metadata");

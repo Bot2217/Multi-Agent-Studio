@@ -1,3 +1,4 @@
+mod project_files;
 mod studio;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -641,8 +642,10 @@ pub fn run() {
     }
     builder
         .manage(studio::StudioSession::new())
+        .manage(project_files::ProjectFiles::default())
         .invoke_handler(tauri::generate_handler![
-            studio::studio_config, studio::studio_request, studio::studio_events
+            studio::studio_config, studio::studio_request, studio::studio_events,
+            project_files::studio_pick_project, project_files::studio_list_project, project_files::studio_read_project
         ])
         .setup(|app| {
             let handle = app.handle().clone();

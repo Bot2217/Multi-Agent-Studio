@@ -45,7 +45,7 @@ impl StudioSession {
     }
 }
 
-fn studio_window(window: &WebviewWindow) -> bool {
+pub(crate) fn studio_window(window: &WebviewWindow) -> bool {
     if window.label() != "main" {
         return false;
     }

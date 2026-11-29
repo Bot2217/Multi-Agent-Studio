@@ -235,5 +235,12 @@
   "onlyFittingModels": "Only models that fit this computer",
   "transferError": "The engine did not confirm the model operation.",
   "liveModelStatus": "Models and downloads",
-  "transferPending": "Waiting for the engine to confirm…"
+  "transferPending": "Waiting for the engine to confirm…",
+  "chooseProject": "Choose folder",
+  "chooseProjectHint": "Choose a folder to open its project files.",
+  "parentProjectFolder": "Up one level",
+  "filesLoading": "Reading…",
+  "binaryFile": "Preview is available for UTF-8 text files.",
+  "fileListLimit": "Showing up to 500 files and folders at this level.",
+  "filePreviewLimit": "Showing the beginning of the file."
 }

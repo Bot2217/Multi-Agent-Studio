@@ -52,6 +52,23 @@ function simulatedEngine(scenario: string): LiveEngine {
     | null = null;
   let nextState: "paused" | "missing" | null = null;
   return {
+    async pickProject() {
+      return "/tmp/ulei-fixture";
+    },
+    async listProject(path) {
+      return {
+        entries: path
+          ? [{ name: "child.txt", directory: false }]
+          : [
+              { name: "docs", directory: true },
+              { name: "README.md", directory: false },
+            ],
+        truncated: false,
+      };
+    },
+    async readProject(path) {
+      return { text: `Fixture content of ${path}`, truncated: false };
+    },
     async inventory() {
       return inventory;
     },

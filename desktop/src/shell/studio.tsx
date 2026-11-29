@@ -5,6 +5,7 @@ import {
   Check,
   ChevronRight,
   FileText,
+  FolderOpen,
   KeyRound,
   Laptop,
   Play,
@@ -34,6 +35,7 @@ import { StudioCommand } from "./studio-command";
 import { useLiveEngine, type LiveEngine } from "./live-engine";
 import { EngineRoles } from "./live-sections";
 import { EngineLocalModels } from "./live-local-models";
+import { ProjectFiles } from "./live-project-files";
 import "./studio.css";
 import "./studio-sections.css";
 import "./local-models.css";
@@ -108,6 +110,9 @@ export function Studio({
   const [updateError, setUpdateError] = useState(false);
   const [task, setTask] = useState("");
   const [folder, setFolder] = useState(liveEngine ? "" : "~/work/demo");
+  const [project, setProject] = useState<string | null>(null);
+  const [choosingProject, setChoosingProject] = useState(false);
+  const [projectError, setProjectError] = useState(false);
   const [validation, setValidation] = useState(false);
   const [roles, setRoles] = useState(() => (agentsEmpty ? [] : roleDefaults));
   const [pipeline, setPipeline] = useState<DemoMode>("code_only");
@@ -116,7 +121,10 @@ export function Studio({
   const progress = liveEngine ? live.progress : demoProgress;
   const showsLiveData =
     !!liveEngine &&
-    (screen === "run" || screen === "agents" || screen === "local");
+    (screen === "run" ||
+      screen === "agents" ||
+      screen === "local" ||
+      screen === "files");
   const [pendingFrames, setPendingFrames] = useState<
     ReturnType<typeof demoEvents>
   >([]);
@@ -187,6 +195,23 @@ export function Studio({
     if (target === screen && !onboarding) heading.current?.focus();
     setScreen(target);
     setOnboarding(false);
+  }
+
+  async function chooseProject() {
+    if (!liveEngine || choosingProject) return;
+    setChoosingProject(true);
+    setProjectError(false);
+    try {
+      const selected = await liveEngine.pickProject();
+      if (selected) {
+        setProject(selected);
+        setFolder(selected);
+      }
+    } catch {
+      setProjectError(true);
+    } finally {
+      setChoosingProject(false);
+    }
   }
 
   function startRun() {
@@ -397,6 +422,11 @@ export function Studio({
                   <p>{t.previewBody}</p>
                 ) : null}
               </div>
+              {projectError && (screen === "run" || screen === "files") && (
+                <p role="alert" className="studio-notice text-danger">
+                  {t.fileReadError}
+                </p>
+              )}
               {screen === "run" ? (
                 <div className="studio-run-grid">
                   <section className="studio-card studio-task">
@@ -478,6 +508,16 @@ export function Studio({
                           }
                         />
                       </div>
+                      {liveEngine && (
+                        <Button
+                          variant="quiet"
+                          disabled={running || choosingProject}
+                          onClick={() => void chooseProject()}
+                        >
+                          <FolderOpen size={18} aria-hidden />
+                          {t.chooseProject}
+                        </Button>
+                      )}
                       <div className="studio-submit">
                         <span className="studio-shortcut">
                           ⌘ / Ctrl + Enter
@@ -680,7 +720,18 @@ export function Studio({
               ) : screen === "models" ? (
                 <ModelsScreen t={t} />
               ) : screen === "files" ? (
-                <FilesScreen t={t} folder={folder} scenario={filesScenario} />
+                liveEngine ? (
+                  <ProjectFiles
+                    key={project}
+                    engine={liveEngine}
+                    root={project}
+                    t={t}
+                    choosing={choosingProject}
+                    choose={() => void chooseProject()}
+                  />
+                ) : (
+                  <FilesScreen t={t} folder={folder} scenario={filesScenario} />
+                )
               ) : (
                 <StudioSettings
                   t={t}
