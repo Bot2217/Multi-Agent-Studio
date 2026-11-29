@@ -250,5 +250,11 @@
   "saveSettings": "Save",
   "settingsSaved": "Saved",
   "saveSettingsError": "Could not load or save the settings.",
-  "ollamaRestart": "Restart Ulei to apply the Ollama address and model folder."
+  "ollamaRestart": "Restart Ulei to apply the Ollama address and model folder.",
+  "sshConnectionFailed": "SSH check failed.",
+  "mcpName": "Server name",
+  "mcpAddress": "Server address",
+  "saveMcpServer": "Save server",
+  "checkMcpServer": "Check connection",
+  "confirmMcpRemoval": "Remove this server from the list?"
 }

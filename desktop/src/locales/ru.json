@@ -250,5 +250,11 @@
   "saveSettings": "Сохранить",
   "settingsSaved": "Сохранено",
   "saveSettingsError": "Не удалось сохранить или загрузить настройки.",
-  "ollamaRestart": "Новый адрес и папка моделей Ollama применятся после перезапуска Улья."
+  "ollamaRestart": "Новый адрес и папка моделей Ollama применятся после перезапуска Улья.",
+  "sshConnectionFailed": "Не удалось выполнить SSH-проверку.",
+  "mcpName": "Имя сервера",
+  "mcpAddress": "Адрес сервера",
+  "saveMcpServer": "Сохранить сервер",
+  "checkMcpServer": "Проверить подключение",
+  "confirmMcpRemoval": "Удалить этот сервер из списка?"
 }

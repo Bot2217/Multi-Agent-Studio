@@ -36,6 +36,7 @@ import { useLiveEngine, type LiveEngine } from "./live-engine";
 import { EngineRoles } from "./live-sections";
 import { EngineLocalModels } from "./live-local-models";
 import { ProjectFiles } from "./live-project-files";
+import { LiveConnections } from "./live-connections";
 import { LivePreferences } from "./live-preferences";
 import { useStudioPreferences } from "./use-studio-preferences";
 import "./studio.css";
@@ -824,6 +825,7 @@ export function Studio({
                   failed={settings.failed}
                   retry={() => void settings.reload()}
                   appearance={appearance}
+                  supplemental={<LiveConnections engine={liveEngine} t={t} />}
                 />
               ) : (
                 <StudioSettings

@@ -4,6 +4,7 @@ import type {
   Inventory,
   LiveEngine,
   Preferences,
+  McpServer,
   TaskInput,
 } from "../src/shell/live-engine";
 import { Studio } from "../src/shell/studio";
@@ -64,6 +65,7 @@ function simulatedEngine(scenario: string): LiveEngine {
     ollama_models_dir: "",
   };
   const keys: Record<string, boolean> = {};
+  let mcp: McpServer[] = [];
   let savedAgent = inventory.agents[0];
   return {
     async pickProject() {
@@ -97,6 +99,26 @@ function simulatedEngine(scenario: string): LiveEngine {
         enabled: changes.enabled ?? true,
         temperature: changes.temperature ?? 0.2,
       };
+      return {};
+    },
+    async checkSsh() {
+      return { output: "Fixture connection is ready." };
+    },
+    async mcpServers() {
+      return mcp;
+    },
+    async saveMcp(input) {
+      mcp = [
+        ...mcp.filter(({ name }) => name !== input.name),
+        { ...input, transport: "http" },
+      ];
+      return {};
+    },
+    async checkMcp() {
+      return { tools: ["fixture_list"] };
+    },
+    async removeMcp(name) {
+      mcp = mcp.filter((item) => item.name !== name);
       return {};
     },
     async providerKeys() {

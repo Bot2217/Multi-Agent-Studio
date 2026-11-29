@@ -51,6 +51,15 @@ export type ProjectListing = {
 };
 export type ProjectPreview = { text: string; truncated: boolean };
 
+export type McpServer = { name: string; transport: string; url: string };
+export type SshInput = {
+  host: string;
+  username: string;
+  key_path: string;
+  port: number;
+  command: string;
+};
+
 export type Preferences = {
   theme: "auto" | "dark" | "light";
   palette: "graphite" | "warm";
@@ -73,6 +82,11 @@ export interface LiveEngine {
   preferences(): Promise<Preferences>;
   savePreferences(changes: Partial<Preferences>): Promise<Preferences>;
   saveRole(name: string, changes: RoleChanges): Promise<unknown>;
+  checkSsh(input: SshInput): Promise<{ output: string }>;
+  mcpServers(): Promise<McpServer[]>;
+  saveMcp(input: { name: string; url: string }): Promise<unknown>;
+  checkMcp(name: string): Promise<{ tools: string[] }>;
+  removeMcp(name: string): Promise<unknown>;
   providerKeys(): Promise<Record<string, boolean>>;
   saveProviderKey(name: string, value: string): Promise<{ present: boolean }>;
   pickProject(): Promise<string | null>;
@@ -108,6 +122,16 @@ export const tauriEngine: LiveEngine = {
     invoke("studio_request", {
       request: { operation: "save_role", name, changes },
     }),
+  checkSsh: (input) =>
+    invoke("studio_request", { request: { operation: "ssh_check", input } }),
+  mcpServers: () =>
+    invoke("studio_request", { request: { operation: "mcp_servers" } }),
+  saveMcp: (input) =>
+    invoke("studio_request", { request: { operation: "save_mcp", input } }),
+  checkMcp: (name) =>
+    invoke("studio_request", { request: { operation: "check_mcp", name } }),
+  removeMcp: (name) =>
+    invoke("studio_request", { request: { operation: "remove_mcp", name } }),
   providerKeys: () =>
     invoke("studio_request", { request: { operation: "provider_keys" } }),
   saveProviderKey: (name, value) =>
