@@ -249,5 +249,6 @@
   "confirmRemoveKey": "Remove the saved key for this provider?",
   "saveSettings": "Save",
   "settingsSaved": "Saved",
-  "saveSettingsError": "Could not load or save the settings."
+  "saveSettingsError": "Could not load or save the settings.",
+  "ollamaRestart": "Restart Ulei to apply the Ollama address and model folder."
 }

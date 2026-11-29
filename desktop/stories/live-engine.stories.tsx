@@ -60,6 +60,8 @@ function simulatedEngine(scenario: string): LiveEngine {
     shell_timeout: 120,
     keep_awake: true,
     keep_display: false,
+    ollama_base: "http://127.0.0.1:11434",
+    ollama_models_dir: "",
   };
   const keys: Record<string, boolean> = {};
   let savedAgent = inventory.agents[0];
@@ -106,6 +108,27 @@ function simulatedEngine(scenario: string): LiveEngine {
     },
     async inventory() {
       return { agents: [savedAgent], swarms: inventory.swarms };
+    },
+    async ollamaStatus() {
+      return {
+        runtime: {
+          running: true,
+          external: true,
+          binary: "",
+          error: "",
+          gpu_note: "",
+        },
+        installation: { state: "idle", completed: 0, total: 0, message: "" },
+        disk_bytes: 64 * 1024 ** 3,
+        ram_bytes: null,
+        log: "",
+      };
+    },
+    async controlOllama() {
+      return {};
+    },
+    async deleteModel() {
+      return {};
     },
     async localModels() {
       if (nextState && model) {

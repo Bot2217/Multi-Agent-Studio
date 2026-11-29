@@ -111,6 +111,7 @@ def engine_runner(
     mcp_clients=None,
     max_steps: int = 30,
     shell_timeout: int = 120,
+    ollama_base: str | None = None,
 ) -> None:
     """HTTP path. Independent roles in one wave run at the same time."""
     hive = Orchestrator(
@@ -162,7 +163,9 @@ def engine_runner(
             backup_dir=task.workspace,
             model=model_id,
             api_key=api_key,
-            base_url=api_base_for(model_id, hive.catalog.get(model_key) or {}),
+            base_url=ollama_base
+            if ollama_base and provider_of(model_id) == "ollama"
+            else api_base_for(model_id, hive.catalog.get(model_key) or {}),
             temperature=float(raw.get("temperature", 0.2)),
             max_steps=hive.max_steps,
             shell_timeout=hive.shell_timeout,

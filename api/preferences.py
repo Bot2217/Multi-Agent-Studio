@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from copy import deepcopy
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
@@ -30,6 +31,27 @@ class Preferences(BaseModel):
     shell_timeout: int = Field(default=120, ge=10, le=300)
     keep_awake: bool = True
     keep_display: bool = False
+
+    ollama_base: str = Field(default="http://127.0.0.1:11434", max_length=250)
+    ollama_models_dir: str = Field(default="", max_length=1500)
+
+    @field_validator("ollama_base")
+    @classmethod
+    def validate_ollama_url(cls, value: str) -> str:
+        url = urlsplit(value)
+        if (
+            url.scheme not in {"http", "https"}
+            or not url.hostname
+            or url.username
+            or url.password
+            or url.query
+            or url.fragment
+            or url.path not in {"", "/"}
+        ):
+            raise ValueError("Ollama requires an HTTP origin")
+        if url.port is not None and not 1 <= url.port <= 65535:
+            raise ValueError("invalid port")
+        return value.rstrip("/")
 
 
 class RoleChanges(BaseModel):
@@ -58,7 +80,15 @@ def read_preferences(raw: dict | None = None) -> Preferences:
     raw = load_user_settings() if raw is None else raw
     theme, palette = migrate_appearance(raw.get("theme"), raw.get("palette"))
     values = {"theme": theme, "palette": palette}
-    for key in ("language", "max_steps", "shell_timeout", "keep_awake", "keep_display"):
+    for key in (
+        "language",
+        "max_steps",
+        "shell_timeout",
+        "keep_awake",
+        "keep_display",
+        "ollama_base",
+        "ollama_models_dir",
+    ):
         if key not in raw:
             continue
         try:

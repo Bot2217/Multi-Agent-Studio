@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from api.bus import EventBus
 from api.hive import TaskBook, list_agents, list_swarms, load_hive_config
+from api.local_models import RuntimeController, local_runtime_router
 from api.preferences import preferences_router, read_preferences, role_config
 from api.runner import engine_runner
 from api.trust import LocalTrust
@@ -49,12 +50,14 @@ class Engine:
         cfg: dict,
         runner: Callable | None = None,
         models: ModelSource | None = None,
+        runtime: RuntimeController | None = None,
     ):
         self.cfg = cfg
         self.book = TaskBook(cfg)
         self.bus = EventBus()
         self.runner = runner or self._run_with_preferences
         self.models = models or (lambda: [])
+        self.runtime = runtime
         self._runs: dict[str, RunHandle] = {}
         self._lock = threading.Lock()
 
@@ -105,6 +108,8 @@ class Engine:
                 config=role_config(self.cfg, settings),
                 max_steps=preferences.max_steps,
                 shell_timeout=preferences.shell_timeout,
+                prepare_local=self.runtime.ensure_running if self.runtime else None,
+                ollama_base=self.runtime.runtime.base_url if self.runtime else None,
             )
         finally:
             power.stop()
@@ -118,16 +123,20 @@ def create_app(
     downloads=None,
     search=None,
     token: str | None = None,
+    runtime: RuntimeController | None = None,
 ) -> FastAPI:
     cfg = config if config is not None else load_hive_config(config_path)
-    engine = Engine(cfg, runner=runner, models=models)
+    runtime = runtime or RuntimeController()
+    engine = Engine(cfg, runner=runner, models=models or runtime.installed, runtime=runtime)
     if downloads is None:
         from core.downloads import DownloadManager
-        from core.ollama_runtime import OllamaRuntime
 
-        downloads = DownloadManager(OllamaRuntime().pull)
+        downloads = DownloadManager(runtime.pull)
     if search is None:
-        search = _default_search
+
+        def search(**kwargs):
+            return _runtime_search(runtime.runtime, **kwargs)
+
     app = FastAPI(title="Улей", version=CONTRACT_VERSION)
     if token:
         app.add_middleware(
@@ -147,6 +156,7 @@ def create_app(
     app.state.engine = engine
     if token:
         app.include_router(preferences_router(cfg))
+        app.include_router(local_runtime_router(runtime, downloads))
 
     @app.get("/api/v1/health")
     def health() -> dict:
@@ -263,7 +273,8 @@ def create_app(
 
     @app.post("/api/v1/models/local/{name:path}/pull", status_code=202)
     def pull_model(name: str):
-        return downloads.start(name).model_dump()
+        with runtime.model_mutation:
+            return downloads.start(name).model_dump()
 
     @app.post("/api/v1/models/local/{name:path}/pause", status_code=202)
     def pause_model(name: str):
@@ -289,12 +300,10 @@ def create_app(
     return app
 
 
-def _default_search(**kwargs):
+def _runtime_search(runtime, **kwargs):
     from core.catalog_search import Hardware, search_models
     from core.local_runtime import load_bundled_library
-    from core.ollama_runtime import OllamaRuntime
 
-    runtime = OllamaRuntime()
     hardware = Hardware(runtime.disk_free(), runtime.ram_free(), None)
     return search_models(load_bundled_library(), hardware, **kwargs)
 
