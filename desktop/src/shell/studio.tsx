@@ -36,6 +36,8 @@ import { useLiveEngine, type LiveEngine } from "./live-engine";
 import { EngineRoles } from "./live-sections";
 import { EngineLocalModels } from "./live-local-models";
 import { ProjectFiles } from "./live-project-files";
+import { LivePreferences } from "./live-preferences";
+import { useStudioPreferences } from "./use-studio-preferences";
 import "./studio.css";
 import "./studio-sections.css";
 import "./local-models.css";
@@ -118,13 +120,45 @@ export function Studio({
   const [pipeline, setPipeline] = useState<DemoMode>("code_only");
   const [demoProgress, setProgress] = useState(emptyRun);
   const live = useLiveEngine(liveEngine);
+  const settings = useStudioPreferences(liveEngine, live.online);
+  const loadedSettings = useRef(false);
+  const [localRoleModels, setLocalRoleModels] = useState<string[]>([]);
+  useEffect(() => {
+    if (loadedSettings.current || !settings.preferences) return;
+    const saved = settings.preferences;
+    loadedSettings.current = true;
+    setMode(saved.theme);
+    setPalette(saved.palette);
+    if (saved.language !== "auto") setLocale(saved.language);
+  }, [settings.preferences]);
+  useEffect(() => {
+    if (!liveEngine || screen !== "agents" || !live.online) return;
+    let current = true;
+    void liveEngine
+      .localModels()
+      .then((models) => {
+        if (current)
+          setLocalRoleModels(
+            models
+              .filter(
+                ({ state }) => state === "installed" || state === "running",
+              )
+              .map(({ name }) => name),
+          );
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [liveEngine, screen, live.online]);
   const progress = liveEngine ? live.progress : demoProgress;
   const showsLiveData =
     !!liveEngine &&
     (screen === "run" ||
       screen === "agents" ||
       screen === "local" ||
-      screen === "files");
+      screen === "files" ||
+      screen === "settings");
   const [pendingFrames, setPendingFrames] = useState<
     ReturnType<typeof demoEvents>
   >([]);
@@ -197,6 +231,21 @@ export function Studio({
     setOnboarding(false);
   }
 
+  function changeMode(value: Mode) {
+    setMode(value);
+    if (liveEngine) void settings.save({ theme: value });
+  }
+
+  function changePalette(value: Palette) {
+    setPalette(value);
+    if (liveEngine) void settings.save({ palette: value });
+  }
+
+  function changeLocale(value: Locale) {
+    setLocale(value);
+    if (liveEngine) void settings.save({ language: value });
+  }
+
   async function chooseProject() {
     if (!liveEngine || choosingProject) return;
     setChoosingProject(true);
@@ -243,6 +292,32 @@ export function Studio({
     setProgress((current) => ({ ...current, phase: "stopped" }));
   }
 
+  const appearance = (
+    <section className="studio-card studio-settings">
+      <h2>{t.appearance}</h2>
+      <label className="studio-select">
+        {t.palette}
+        <select
+          aria-label={t.palette}
+          value={palette}
+          onChange={(event) => changePalette(event.target.value as Palette)}
+        >
+          <option value="graphite">{t.graphite}</option>
+          <option value="warm">{t.warm}</option>
+        </select>
+      </label>
+      <Button
+        variant="secondary"
+        onClick={() => {
+          setPath(null);
+          setOnboarding(true);
+        }}
+      >
+        {t.onboarding}
+      </Button>
+    </section>
+  );
+
   return (
     <div className="studio-shell">
       <aside className="studio-sidebar">
@@ -269,7 +344,7 @@ export function Studio({
             <select
               aria-label={t.theme}
               value={mode}
-              onChange={(event) => setMode(event.target.value as Mode)}
+              onChange={(event) => changeMode(event.target.value as Mode)}
             >
               <option value="auto">{t.auto}</option>
               <option value="light">{t.light}</option>
@@ -299,7 +374,7 @@ export function Studio({
                 })),
                 {
                   label: t.themeToggle,
-                  action: () => setMode(mode === "dark" ? "light" : "dark"),
+                  action: () => changeMode(mode === "dark" ? "light" : "dark"),
                 },
                 ...(!running
                   ? recent.map((text) => ({
@@ -318,7 +393,7 @@ export function Studio({
             <select
               aria-label={t.language}
               value={locale}
-              onChange={(event) => setLocale(event.target.value as Locale)}
+              onChange={(event) => changeLocale(event.target.value as Locale)}
             >
               <option value="ru">Русский</option>
               <option value="en">English</option>
@@ -713,7 +788,13 @@ export function Studio({
                 )
               ) : screen === "agents" ? (
                 liveEngine ? (
-                  <EngineRoles inventory={live.inventory} t={t} />
+                  <EngineRoles
+                    inventory={live.inventory}
+                    engine={liveEngine}
+                    refresh={live.refresh}
+                    localModels={localRoleModels}
+                    t={t}
+                  />
                 ) : (
                   <AgentsScreen roles={roles} setRoles={setRoles} t={t} />
                 )
@@ -732,37 +813,23 @@ export function Studio({
                 ) : (
                   <FilesScreen t={t} folder={folder} scenario={filesScenario} />
                 )
+              ) : liveEngine ? (
+                <LivePreferences
+                  engine={liveEngine}
+                  t={t}
+                  preferences={settings.preferences}
+                  keys={settings.keys}
+                  save={settings.save}
+                  updateKeys={settings.updateKey}
+                  failed={settings.failed}
+                  retry={() => void settings.reload()}
+                  appearance={appearance}
+                />
               ) : (
                 <StudioSettings
                   t={t}
                   mcpScenario={mcpScenario}
-                  appearance={
-                    <section className="studio-card studio-settings">
-                      <h2>{t.appearance}</h2>
-                      <label className="studio-select">
-                        {t.palette}
-                        <select
-                          aria-label={t.palette}
-                          value={palette}
-                          onChange={(event) =>
-                            setPalette(event.target.value as Palette)
-                          }
-                        >
-                          <option value="graphite">{t.graphite}</option>
-                          <option value="warm">{t.warm}</option>
-                        </select>
-                      </label>
-                      <Button
-                        variant="secondary"
-                        onClick={() => {
-                          setPath(null);
-                          setOnboarding(true);
-                        }}
-                      >
-                        {t.onboarding}
-                      </Button>
-                    </section>
-                  }
+                  appearance={appearance}
                 />
               )}
             </>

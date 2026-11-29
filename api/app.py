@@ -14,10 +14,12 @@ from pydantic import BaseModel, Field
 
 from api.bus import EventBus
 from api.hive import TaskBook, list_agents, list_swarms, load_hive_config
+from api.preferences import preferences_router, read_preferences, role_config
 from api.runner import engine_runner
 from api.trust import LocalTrust
 from contracts.v1 import CONTRACT_VERSION, DoneEvent, ErrorEvent, LocalModelStatus, Task
-from core.ui_helpers import load_keys_from_env
+from core.ui_helpers import load_keys_from_env, load_user_settings
+from tools.power import PowerManager
 
 ModelSource = Callable[[], list[LocalModelStatus]]
 
@@ -51,7 +53,7 @@ class Engine:
         self.cfg = cfg
         self.book = TaskBook(cfg)
         self.bus = EventBus()
-        self.runner = runner or _default_runner
+        self.runner = runner or self._run_with_preferences
         self.models = models or (lambda: [])
         self._runs: dict[str, RunHandle] = {}
         self._lock = threading.Lock()
@@ -87,16 +89,25 @@ class Engine:
                 raise HTTPException(status_code=409, detail="not_running")
             handle.cancel.set()
 
-
-def _default_runner(task, publish, cancel, timeout_s) -> None:
-    engine_runner(
-        task,
-        publish,
-        cancel,
-        timeout_s,
-        api_keys=load_keys_from_env(),
-        config=None,
-    )
+    def _run_with_preferences(self, task, publish, cancel, timeout_s) -> None:
+        settings = load_user_settings()
+        preferences = read_preferences(settings)
+        power = PowerManager()
+        if preferences.keep_awake:
+            power.start("display" if preferences.keep_display else "system")
+        try:
+            engine_runner(
+                task,
+                publish,
+                cancel,
+                timeout_s,
+                api_keys=load_keys_from_env(),
+                config=role_config(self.cfg, settings),
+                max_steps=preferences.max_steps,
+                shell_timeout=preferences.shell_timeout,
+            )
+        finally:
+            power.stop()
 
 
 def create_app(
@@ -134,6 +145,8 @@ def create_app(
             allow_headers=["*"],
         )
     app.state.engine = engine
+    if token:
+        app.include_router(preferences_router(cfg))
 
     @app.get("/api/v1/health")
     def health() -> dict:
@@ -141,11 +154,11 @@ def create_app(
 
     @app.get("/api/v1/agents")
     def agents():
-        return [item.model_dump() for item in list_agents(engine.cfg)]
+        return [item.model_dump() for item in list_agents(role_config(engine.cfg))]
 
     @app.get("/api/v1/agents/{agent_id}")
     def agent(agent_id: str):
-        for item in list_agents(engine.cfg):
+        for item in list_agents(role_config(engine.cfg)):
             if item.id == agent_id:
                 return item.model_dump()
         raise HTTPException(status_code=404, detail="agent_not_found")

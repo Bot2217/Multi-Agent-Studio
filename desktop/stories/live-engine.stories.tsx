@@ -3,6 +3,7 @@ import { useState } from "react";
 import type {
   Inventory,
   LiveEngine,
+  Preferences,
   TaskInput,
 } from "../src/shell/live-engine";
 import { Studio } from "../src/shell/studio";
@@ -51,6 +52,17 @@ function simulatedEngine(scenario: string): LiveEngine {
     | import("../src/contract/ulei-contract-v1").LocalModelStatus
     | null = null;
   let nextState: "paused" | "missing" | null = null;
+  let preferences: Preferences = {
+    theme: "auto",
+    palette: "graphite",
+    language: "auto",
+    max_steps: 25,
+    shell_timeout: 120,
+    keep_awake: true,
+    keep_display: false,
+  };
+  const keys: Record<string, boolean> = {};
+  let savedAgent = inventory.agents[0];
   return {
     async pickProject() {
       return "/tmp/ulei-fixture";
@@ -69,8 +81,31 @@ function simulatedEngine(scenario: string): LiveEngine {
     async readProject(path) {
       return { text: `Fixture content of ${path}`, truncated: false };
     },
+    async preferences() {
+      return preferences;
+    },
+    async savePreferences(changes) {
+      preferences = { ...preferences, ...changes };
+      return preferences;
+    },
+    async saveRole(_id, changes) {
+      savedAgent = {
+        ...savedAgent,
+        model: changes.model ?? inventory.agents[0].model,
+        enabled: changes.enabled ?? true,
+        temperature: changes.temperature ?? 0.2,
+      };
+      return {};
+    },
+    async providerKeys() {
+      return { ...keys };
+    },
+    async saveProviderKey(name, value) {
+      keys[name] = !!value;
+      return { present: keys[name] };
+    },
     async inventory() {
-      return inventory;
+      return { agents: [savedAgent], swarms: inventory.swarms };
     },
     async localModels() {
       if (nextState && model) {

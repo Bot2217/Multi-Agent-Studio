@@ -109,6 +109,8 @@ def engine_runner(
     config: dict | None = None,
     prepare_local=None,
     mcp_clients=None,
+    max_steps: int = 30,
+    shell_timeout: int = 120,
 ) -> None:
     """HTTP path. Independent roles in one wave run at the same time."""
     hive = Orchestrator(
@@ -116,6 +118,8 @@ def engine_runner(
         backup_dir=task.workspace,
         api_keys=api_keys or {},
         config=config,
+        max_steps=max_steps,
+        shell_timeout=shell_timeout,
         pipeline_name=task.pipeline,
         log_fn=lambda _text: None,
         should_stop=cancel.is_set,

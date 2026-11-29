@@ -242,5 +242,12 @@
   "filesLoading": "Reading…",
   "binaryFile": "Preview is available for UTF-8 text files.",
   "fileListLimit": "Showing up to 500 files and folders at this level.",
-  "filePreviewLimit": "Showing the beginning of the file."
+  "filePreviewLimit": "Showing the beginning of the file.",
+  "liveKeysHint": "Keys are stored in the system keychain when it is available. Saved values are hidden.",
+  "providerKey": "New key",
+  "removeKey": "Remove key",
+  "confirmRemoveKey": "Remove the saved key for this provider?",
+  "saveSettings": "Save",
+  "settingsSaved": "Saved",
+  "saveSettingsError": "Could not load or save the settings."
 }

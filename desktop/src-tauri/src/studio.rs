@@ -89,6 +89,19 @@ pub struct TaskInput {
 pub enum Operation {
     Inventory,
     LocalModels,
+    Preferences,
+    SavePreferences {
+        changes: Value,
+    },
+    SaveRole {
+        name: String,
+        changes: Value,
+    },
+    ProviderKeys,
+    SaveProviderKey {
+        name: String,
+        value: String,
+    },
     ModelCatalogue {
         query: String,
         fits: bool,
@@ -174,6 +187,28 @@ fn checked(response: reqwest::Result<Response>) -> Result<Response, String> {
     }
 }
 
+fn named_route(prefix: &str, name: &str) -> Result<String, String> {
+    if name.is_empty()
+        || name.len() > 160
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+    {
+        return Err("invalid_name".into());
+    }
+    Ok(format!("{prefix}/{name}"))
+}
+
+fn send_json(request: reqwest::blocking::RequestBuilder, body: Value) -> Result<Value, String> {
+    let body = serde_json::to_vec(&body).map_err(|_| "invalid_request")?;
+    read_json(
+        request
+            .header("content-type", "application/json")
+            .body(body)
+            .send(),
+    )
+}
+
 fn read_json(response: reqwest::Result<Response>) -> Result<Value, String> {
     let response = checked(response)?;
     serde_json::from_reader(response).map_err(|_| "invalid_engine_response".into())
@@ -216,6 +251,38 @@ pub async fn studio_request(
                     )
                 };
                 Ok(serde_json::json!({ "agents": read("agents")?, "swarms": read("swarms")? }))
+            }
+            Operation::Preferences => read_json(
+                client
+                    .get(format!("{base}/api/v1/preferences"))
+                    .bearer_auth(&token)
+                    .send(),
+            ),
+            Operation::SavePreferences { changes } => send_json(
+                client
+                    .patch(format!("{base}/api/v1/preferences"))
+                    .bearer_auth(&token),
+                changes,
+            ),
+            Operation::SaveRole { name, changes } => {
+                let route = named_route("/api/v1/agents", &name)?;
+                send_json(
+                    client.patch(format!("{base}{route}")).bearer_auth(&token),
+                    changes,
+                )
+            }
+            Operation::ProviderKeys => read_json(
+                client
+                    .get(format!("{base}/api/v1/preferences/keys"))
+                    .bearer_auth(&token)
+                    .send(),
+            ),
+            Operation::SaveProviderKey { name, value } => {
+                let route = named_route("/api/v1/preferences/keys", &name)?;
+                send_json(
+                    client.put(format!("{base}{route}")).bearer_auth(&token),
+                    serde_json::json!({ "value": value }),
+                )
             }
             Operation::LocalModels => read_json(
                 client
