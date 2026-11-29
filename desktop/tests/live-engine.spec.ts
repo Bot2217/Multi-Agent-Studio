@@ -125,3 +125,25 @@ test("choosing a project enables browsing its files and sets the run folder", as
     page.getByRole("textbox", { name: "Project folder" }),
   ).toHaveValue("/tmp/ulei-fixture");
 });
+
+test("live settings save launch limits and a hidden provider key", async ({
+  page,
+}) => {
+  await page.goto(
+    "/iframe.html?id=ulei-engine--replay&globals=locale:en;mode:dark",
+  );
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: "Settings" })
+    .click();
+  const steps = page.getByRole("spinbutton", { name: "Steps per role" });
+  await steps.fill("33");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  const key = page.getByLabel("New key");
+  await key.fill("fixture-not-real");
+  await page.getByRole("button", { name: "Save keys" }).click();
+  await expect(key).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Remove key" })).toBeVisible();
+  await expect(page.getByText("fixture-not-real")).toHaveCount(0);
+});

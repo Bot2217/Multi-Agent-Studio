@@ -32,8 +32,28 @@ export type ProjectListing = {
 };
 export type ProjectPreview = { text: string; truncated: boolean };
 
+export type Preferences = {
+  theme: "auto" | "dark" | "light";
+  palette: "graphite" | "warm";
+  language: "auto" | "ru" | "en";
+  max_steps: number;
+  shell_timeout: number;
+  keep_awake: boolean;
+  keep_display: boolean;
+};
+export type RoleChanges = {
+  enabled?: boolean | null;
+  model?: string | null;
+  temperature?: number | null;
+};
+
 export interface LiveEngine {
   inventory(): Promise<Inventory>;
+  preferences(): Promise<Preferences>;
+  savePreferences(changes: Partial<Preferences>): Promise<Preferences>;
+  saveRole(name: string, changes: RoleChanges): Promise<unknown>;
+  providerKeys(): Promise<Record<string, boolean>>;
+  saveProviderKey(name: string, value: string): Promise<{ present: boolean }>;
   pickProject(): Promise<string | null>;
   listProject(path: string): Promise<ProjectListing>;
   readProject(path: string): Promise<ProjectPreview>;
@@ -54,6 +74,22 @@ function taskOperation(operation: TaskOperation["operation"], id: string) {
 }
 
 export const tauriEngine: LiveEngine = {
+  preferences: () =>
+    invoke("studio_request", { request: { operation: "preferences" } }),
+  savePreferences: (changes) =>
+    invoke("studio_request", {
+      request: { operation: "save_preferences", changes },
+    }),
+  saveRole: (name, changes) =>
+    invoke("studio_request", {
+      request: { operation: "save_role", name, changes },
+    }),
+  providerKeys: () =>
+    invoke("studio_request", { request: { operation: "provider_keys" } }),
+  saveProviderKey: (name, value) =>
+    invoke("studio_request", {
+      request: { operation: "save_provider_key", name, value },
+    }),
   pickProject: () => invoke("studio_pick_project"),
   listProject: (path) => invoke("studio_list_project", { path }),
   readProject: (path) => invoke("studio_read_project", { path }),
