@@ -228,5 +228,12 @@
   "liveModelsNote": "Current model status from the local engine.",
   "disabledRole": "Role disabled",
   "refreshLive": "Refresh list",
-  "liveData": "Engine data"
+  "liveData": "Engine data",
+  "runtimeControlsPending": "Install Ollama or remove models using the standard Ulei window.",
+  "loadingCatalogue": "Loading catalogue…",
+  "catalogueLoadError": "Could not load the catalogue.",
+  "onlyFittingModels": "Only models that fit this computer",
+  "transferError": "The engine did not confirm the model operation.",
+  "liveModelStatus": "Models and downloads",
+  "transferPending": "Waiting for the engine to confirm…"
 }

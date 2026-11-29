@@ -32,7 +32,8 @@ import {
 import { StudioSettings, type McpScenario } from "./studio-settings";
 import { StudioCommand } from "./studio-command";
 import { useLiveEngine, type LiveEngine } from "./live-engine";
-import { EngineLocalModels, EngineRoles } from "./live-sections";
+import { EngineRoles } from "./live-sections";
+import { EngineLocalModels } from "./live-local-models";
 import "./studio.css";
 import "./studio-sections.css";
 import "./local-models.css";
@@ -658,7 +659,11 @@ export function Studio({
                 </div>
               ) : screen === "local" ? (
                 liveEngine ? (
-                  <EngineLocalModels engine={liveEngine} t={t} />
+                  <EngineLocalModels
+                    engine={liveEngine}
+                    t={t}
+                    locale={locale}
+                  />
                 ) : (
                   <LocalModels
                     t={t}

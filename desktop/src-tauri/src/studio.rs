@@ -89,9 +89,62 @@ pub struct TaskInput {
 pub enum Operation {
     Inventory,
     LocalModels,
-    Create { input: TaskInput },
-    Start { id: String },
-    Cancel { id: String },
+    ModelCatalogue {
+        query: String,
+        fits: bool,
+    },
+    ModelTransfer {
+        name: String,
+        action: TransferAction,
+    },
+    Create {
+        input: TaskInput,
+    },
+    Start {
+        id: String,
+    },
+    Cancel {
+        id: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferAction {
+    Pull,
+    Pause,
+    Resume,
+    Cancel,
+}
+
+fn model_transfer_url(base: &str, name: &str, action: TransferAction) -> Result<url::Url, String> {
+    if name.is_empty() || name.len() > 256 {
+        return Err("invalid_model".into());
+    }
+    let mut url = url::Url::parse(base).map_err(|_| "engine_unavailable")?;
+    {
+        let mut path = url.path_segments_mut().map_err(|_| "engine_unavailable")?;
+        path.pop_if_empty().extend(["api", "v1", "models", "local"]);
+        for segment in name.split('/') {
+            if segment.is_empty()
+                || segment == "."
+                || segment == ".."
+                || !segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._:-@".contains(&byte))
+            {
+                return Err("invalid_model".into());
+            }
+            path.push(segment);
+        }
+        path.push(match action {
+            TransferAction::Pull => "pull",
+            TransferAction::Pause => "pause",
+            TransferAction::Resume => "resume",
+            TransferAction::Cancel => "cancel",
+        });
+    }
+    Ok(url)
 }
 
 fn task_path(id: &str, action: &str) -> Result<String, String> {
@@ -167,6 +220,22 @@ pub async fn studio_request(
             Operation::LocalModels => read_json(
                 client
                     .get(format!("{base}/api/v1/models/local"))
+                    .bearer_auth(&token)
+                    .send(),
+            ),
+            Operation::ModelCatalogue { query, fits } => read_json(
+                client
+                    .get(format!("{base}/api/v1/models/catalog"))
+                    .query(&[
+                        ("q", query.as_str()),
+                        ("fits", if fits { "true" } else { "false" }),
+                    ])
+                    .bearer_auth(&token)
+                    .send(),
+            ),
+            Operation::ModelTransfer { name, action } => read_json(
+                client
+                    .post(model_transfer_url(&base, &name, action)?)
                     .bearer_auth(&token)
                     .send(),
             ),
@@ -248,6 +317,22 @@ mod tests {
         );
         for invalid in ["task_", "other_0001", "task_1/../admin", "task_01?foo=1"] {
             assert!(task_path(invalid, "cancel").is_err());
+        }
+    }
+
+    #[test]
+    fn model_transfer_preserves_namespace_and_rejects_path_injection() {
+        let base = "http://127.0.0.1:1234";
+        let url = model_transfer_url(base, "team/model:7b", TransferAction::Pause).unwrap();
+        assert_eq!(url.path(), "/api/v1/models/local/team/model:7b/pause");
+        for name in [
+            "../models",
+            "team//test",
+            "test?x",
+            "http://target",
+            "%2e%2e/test",
+        ] {
+            assert!(model_transfer_url(base, name, TransferAction::Pull).is_err());
         }
     }
 
