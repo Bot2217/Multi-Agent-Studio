@@ -12,8 +12,11 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+from urllib.request import Request, urlopen
 
 import yaml
+
+from core.http_trust import https_context
 
 
 @dataclass
@@ -60,8 +63,16 @@ def load_mcp_config(path: Path | None) -> dict[str, McpServer]:
 
 
 class McpClient:
-    def __init__(self, request: Callable[[dict], dict]):
+    def __init__(
+        self,
+        request: Callable[[dict], dict],
+        *,
+        close_session: Callable[[], None] | None = None,
+        protocol_version: str = "2024-11-05",
+    ):
         self._request = request
+        self._close_session = close_session
+        self._protocol_version = protocol_version
         self._next = 1
         self._open = False
         self._lock = threading.RLock()
@@ -95,7 +106,7 @@ class McpClient:
             self._rpc(
                 "initialize",
                 {
-                    "protocolVersion": "2024-11-05",
+                    "protocolVersion": self._protocol_version,
                     "capabilities": {},
                     "clientInfo": {"name": "ulei", "version": "0.2.0"},
                 },
@@ -104,6 +115,10 @@ class McpClient:
             self._open = True
 
     def close(self) -> None:
+        if self._close_session is not None:
+            with self._lock:
+                self._close_session()
+                self._open = False
         process = self.process
         if process is None:
             return
@@ -212,30 +227,35 @@ def open_client(server: McpServer, *, popen=None, post=None) -> McpClient:
     if server.transport == "http":
         if not server.url:
             raise McpError(f"{server.name}: http server has no url")
-        return McpClient(
-            http_request(server.url, post) if post else streamable_http_request(server.url)
-        )
+        if post:
+            return McpClient(http_request(server.url, post))
+        request, close_session = streamable_http_transport(server.url)
+        return McpClient(request, close_session=close_session, protocol_version="2025-06-18")
     raise McpError(f"{server.name}: unknown transport {server.transport}")
 
 
-def streamable_http_request(url: str):
-    from urllib.request import Request, urlopen
-
+def streamable_http_transport(url: str):
     session_id = None
     protocol = None
+    trust = https_context() if url.lower().startswith("https:") else None
+
+    def session_headers() -> dict[str, str]:
+        headers = {}
+        if session_id:
+            headers["Mcp-Session-Id"] = session_id
+        if protocol:
+            headers["MCP-Protocol-Version"] = protocol
+        return headers
 
     def request(message: dict) -> dict:
         nonlocal session_id, protocol
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
+            **session_headers(),
         }
-        if session_id:
-            headers["Mcp-Session-Id"] = session_id
-        if protocol:
-            headers["MCP-Protocol-Version"] = protocol
         raw = Request(url, data=json.dumps(message).encode(), headers=headers, method="POST")
-        with urlopen(raw, timeout=10) as response:
+        with urlopen(raw, timeout=10, context=trust) as response:
             session_id = response.headers.get("Mcp-Session-Id") or session_id
             if message.get("id") is None:
                 return {}
@@ -250,7 +270,18 @@ def streamable_http_request(url: str):
             protocol = result.get("protocolVersion") if isinstance(result, dict) else None
         return data
 
-    return request
+    def close() -> None:
+        nonlocal session_id, protocol
+        if session_id:
+            raw = Request(url, headers=session_headers(), method="DELETE")
+            try:
+                with urlopen(raw, timeout=2, context=trust):
+                    pass
+            except OSError:
+                pass
+        session_id = protocol = None
+
+    return request, close
 
 
 def _read_sse_response(stream, request_id: int) -> dict:

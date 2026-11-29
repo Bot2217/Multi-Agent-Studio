@@ -12,6 +12,8 @@ const providers = {
   DEEPSEEK_API_KEY: "DeepSeek",
   GROQ_API_KEY: "Groq",
   XAI_API_KEY: "xAI",
+  MISTRAL_API_KEY: "Mistral",
+  CEREBRAS_API_KEY: "Cerebras",
 } as const;
 
 export function LivePreferences({

@@ -256,5 +256,8 @@
   "mcpAddress": "Server address",
   "saveMcpServer": "Save server",
   "checkMcpServer": "Check connection",
-  "confirmMcpRemoval": "Remove this server from the list?"
+  "confirmMcpRemoval": "Remove this server from the list?",
+  "liveUpdateFailed": "Could not install the update. The current version is still available.",
+  "updatingStudio": "Downloading and verifying the update…",
+  "invalidWorkspace": "Choose a writable absolute path for the project folder."
 }

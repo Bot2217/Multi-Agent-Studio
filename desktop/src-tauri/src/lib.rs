@@ -1,5 +1,6 @@
 mod project_files;
 mod studio;
+mod studio_updates;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -481,7 +482,9 @@ fn boot(app: tauri::AppHandle) {
                 let _ = window.navigate(parsed);
             }
         }
-        offer_update(&app);
+        if !studio.enabled() {
+            offer_update(&app);
+        }
         break;
     }
 }
@@ -645,6 +648,7 @@ pub fn run() {
         .manage(project_files::ProjectFiles::default())
         .invoke_handler(tauri::generate_handler![
             studio::studio_config, studio::studio_request, studio::studio_events,
+            studio_updates::studio_check_update, studio_updates::studio_install_update,
             project_files::studio_pick_project, project_files::studio_list_project, project_files::studio_read_project
         ])
         .setup(|app| {

@@ -112,11 +112,12 @@ def engine_runner(
     max_steps: int = 30,
     shell_timeout: int = 120,
     ollama_base: str | None = None,
+    backup_dir: str | None = None,
 ) -> None:
     """HTTP path. Independent roles in one wave run at the same time."""
     hive = Orchestrator(
         workspace=task.workspace,
-        backup_dir=task.workspace,
+        backup_dir=backup_dir or task.workspace,
         api_keys=api_keys or {},
         config=config,
         max_steps=max_steps,
@@ -160,7 +161,7 @@ def engine_runner(
         extra_tools = _mcp_tools(raw, mcp_clients)
         runtime = AgentRuntime(
             workspace=task.workspace,
-            backup_dir=task.workspace,
+            backup_dir=backup_dir or task.workspace,
             model=model_id,
             api_key=api_key,
             base_url=ollama_base

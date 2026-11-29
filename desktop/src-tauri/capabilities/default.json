@@ -11,6 +11,8 @@
     "allow-studio-pick-project",
     "allow-studio-list-project",
     "allow-studio-read-project",
+    "allow-studio-check-update",
+    "allow-studio-install-update",
     "dialog:default",
     "process:default",
     "updater:default",

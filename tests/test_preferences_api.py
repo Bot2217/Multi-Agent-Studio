@@ -55,3 +55,24 @@ def test_key_updates_hide_values_and_require_token(tmp_path, monkeypatch):
         assert not store.get("GOOGLE_API_KEY")
     finally:
         use_secret_store(None)
+
+
+def test_desktop_run_requires_a_writable_absolute_folder(tmp_path, monkeypatch):
+    client = TestClient(
+        create_app(token="test"),
+        base_url="http://127.0.0.1",
+        headers={"Authorization": "Bearer test"},
+    )
+    task = {"text": "fixture", "pipeline": "single"}
+    path = "/api/v1/tasks"
+    assert (
+        client.post(path, json={**task, "workspace": "."}).json()["detail"] == "invalid_workspace"
+    )
+    occupied = tmp_path / "regular.txt"
+    occupied.write_text("fixture")
+    assert client.post(path, json={**task, "workspace": str(occupied)}).status_code == 422
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    accepted = client.post(path, json={**task, "workspace": " ~/new "})
+    assert accepted.status_code == 201
+    assert accepted.json()["workspace"] == str(tmp_path / "new")

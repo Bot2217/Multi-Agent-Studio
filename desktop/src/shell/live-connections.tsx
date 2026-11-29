@@ -1,3 +1,4 @@
+import { ModelsScreen, type Catalogue } from "./studio-sections";
 import { useEffect, useState, type FormEvent } from "react";
 import { Button } from "../components/ui/button";
 import { Field } from "../components/ui/field";
@@ -240,6 +241,51 @@ function McpSettings({ t, engine }: { t: Messages; engine: LiveEngine }) {
           </article>
         );
       })}
+    </section>
+  );
+}
+
+export function LiveProviderCatalogue({
+  t,
+  engine,
+}: {
+  t: Messages;
+  engine: LiveEngine;
+}) {
+  const [items, setItems] = useState<Catalogue | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    let active = true;
+    void engine
+      .providerCatalogue()
+      .then((result) => {
+        if (active) {
+          setItems(result);
+          setFailed(false);
+        }
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [engine, revision]);
+  if (items) return <ModelsScreen t={t} catalogue={items} />;
+  return (
+    <section className="studio-card studio-section-stack">
+      <p role={failed ? "alert" : "status"}>
+        {failed ? t.catalogueLoadError : t.loadingCatalogue}
+      </p>
+      {failed && (
+        <Button
+          variant="secondary"
+          onClick={() => setRevision((value) => value + 1)}
+        >
+          {t.retry}
+        </Button>
+      )}
     </section>
   );
 }

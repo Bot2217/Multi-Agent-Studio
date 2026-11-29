@@ -105,6 +105,7 @@ pub enum Operation {
         changes: Value,
     },
     ProviderKeys,
+    ProviderCatalogue,
     SshCheck {
         input: Value,
     },
@@ -211,7 +212,17 @@ fn checked(response: reqwest::Result<Response>) -> Result<Response, String> {
     if response.status().is_success() {
         Ok(response)
     } else {
-        Err(format!("engine_http_{}", response.status().as_u16()))
+        let status = response.status().as_u16();
+        let reason: Option<Value> = serde_json::from_reader(response).ok();
+        if reason
+            .as_ref()
+            .and_then(|value| value.get("detail"))
+            .and_then(Value::as_str)
+            == Some("invalid_workspace")
+        {
+            return Err("invalid_workspace".into());
+        }
+        Err(format!("engine_http_{status}"))
     }
 }
 
@@ -310,6 +321,12 @@ pub async fn studio_request(
                     changes,
                 )
             }
+            Operation::ProviderCatalogue => read_json(
+                client
+                    .get(format!("{base}/api/v1/models/providers"))
+                    .bearer_auth(&token)
+                    .send(),
+            ),
             Operation::ProviderKeys => read_json(
                 client
                     .get(format!("{base}/api/v1/preferences/keys"))
