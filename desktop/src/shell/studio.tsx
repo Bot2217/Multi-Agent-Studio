@@ -31,6 +31,8 @@ import {
 } from "./studio-sections";
 import { StudioSettings, type McpScenario } from "./studio-settings";
 import { StudioCommand } from "./studio-command";
+import { useLiveEngine, type LiveEngine } from "./live-engine";
+import { EngineLocalModels, EngineRoles } from "./live-sections";
 import "./studio.css";
 import "./studio-sections.css";
 import "./local-models.css";
@@ -48,6 +50,7 @@ type Mode = "auto" | "light" | "dark";
 type Palette = "graphite" | "warm";
 
 export type StudioProps = {
+  liveEngine?: LiveEngine;
   initialScreen?: Screen;
   localScenario?: RuntimeScenario;
   filesScenario?: FilesScenario;
@@ -80,6 +83,7 @@ function Brand({ name, subtitle }: { name: string; subtitle: string }) {
 }
 
 export function Studio({
+  liveEngine,
   initialScreen = "run",
   localScenario,
   filesScenario,
@@ -102,29 +106,44 @@ export function Studio({
   const [updateOpen, setUpdateOpen] = useState(updateAvailable);
   const [updateError, setUpdateError] = useState(false);
   const [task, setTask] = useState("");
-  const [folder, setFolder] = useState("~/work/demo");
+  const [folder, setFolder] = useState(liveEngine ? "" : "~/work/demo");
   const [validation, setValidation] = useState(false);
   const [roles, setRoles] = useState(() => (agentsEmpty ? [] : roleDefaults));
   const [pipeline, setPipeline] = useState<DemoMode>("code_only");
-  const [progress, setProgress] = useState(emptyRun);
+  const [demoProgress, setProgress] = useState(emptyRun);
+  const live = useLiveEngine(liveEngine);
+  const progress = liveEngine ? live.progress : demoProgress;
+  const showsLiveData =
+    !!liveEngine &&
+    (screen === "run" || screen === "agents" || screen === "local");
   const [pendingFrames, setPendingFrames] = useState<
     ReturnType<typeof demoEvents>
   >([]);
   const [recent, setRecent] = useState<string[]>([]);
   const runId = useRef(0);
-  const running = pendingFrames.length > 0;
-  const activeRoles = roles.filter(
-    ({ id, enabled }) =>
-      enabled && modes[pipeline].agents.some((agent) => agent === id),
-  );
+  const running = liveEngine ? live.running : pendingFrames.length > 0;
+  const liveSwarm = live.inventory?.swarms.find(({ id }) => id === pipeline);
+  const activeRoles = liveEngine
+    ? (liveSwarm?.steps ?? []).flatMap((id) => {
+        const agent = live.inventory?.agents.find(
+          (role) => role.id === id && role.enabled !== false,
+        );
+        return agent ? [agent] : [];
+      })
+    : roles.filter(
+        ({ id, enabled }) =>
+          enabled && modes[pipeline].agents.some((agent) => agent === id),
+      );
   function canRunRole(role: (typeof activeRoles)[number], index: number) {
     return (
+      !!liveEngine ||
       role.model.startsWith("ollama_chat/") ||
       runAvailability === "ready" ||
       (runAvailability === "partial" && index === 0)
     );
   }
   const runnableRoles = activeRoles.filter(canRunRole);
+  const canStart = runnableRoles.length > 0 && (!liveEngine || live.online);
   const stopButton = useRef<HTMLButtonElement>(null);
   const restoreFocus = useRef(false);
   const [connectionAttempt, setConnectionAttempt] = useState(false);
@@ -171,14 +190,17 @@ export function Studio({
 
   function startRun() {
     setValidation(true);
-    if (running || !task.trim() || !folder.trim() || !runnableRoles.length)
-      return;
+    if (running || !task.trim() || !folder.trim() || !canStart) return;
     const text = task.trim();
-    runId.current += 1;
-    setProgress(emptyRun);
-    setPendingFrames(
-      demoEvents(`demo-${runId.current}`, pipeline, runnableRoles, t),
-    );
+    if (liveEngine) {
+      void live.start({ text, pipeline, workspace: folder.trim() });
+    } else {
+      runId.current += 1;
+      setProgress(emptyRun);
+      setPendingFrames(
+        demoEvents(`demo-${runId.current}`, pipeline, runnableRoles, t),
+      );
+    }
     setRecent((previous) =>
       [text, ...previous.filter((item) => item !== text)].slice(0, 5),
     );
@@ -187,6 +209,10 @@ export function Studio({
 
   function stopRun() {
     restoreFocus.current = true;
+    if (liveEngine) {
+      live.stop();
+      return;
+    }
     setPendingFrames([]);
     setProgress((current) => ({ ...current, phase: "stopped" }));
   }
@@ -230,7 +256,13 @@ export function Studio({
       <div className="studio-main">
         <header className="studio-topbar">
           <div className="studio-topbar-commands">
-            <span>{t.previewLabel}</span>
+            <span>
+              {showsLiveData
+                ? screen === "run"
+                  ? t.liveLabel
+                  : t.liveData
+                : t.previewLabel}
+            </span>
             <StudioCommand
               t={t}
               disabled={updateOpen}
@@ -358,7 +390,11 @@ export function Studio({
                 <h1 ref={heading} tabIndex={-1}>
                   {t[screens.find(({ id }) => id === screen)!.label]}
                 </h1>
-                <p>{t.previewBody}</p>
+                {screen === "run" && liveEngine ? (
+                  <p>{t.liveDescription}</p>
+                ) : !showsLiveData ? (
+                  <p>{t.previewBody}</p>
+                ) : null}
               </div>
               {screen === "run" ? (
                 <div className="studio-run-grid">
@@ -451,19 +487,24 @@ export function Studio({
                             ref={stopButton}
                             variant="danger"
                             onClick={stopRun}
+                            aria-disabled={
+                              liveEngine && live.stopping ? true : undefined
+                            }
                           >
                             <Square size={16} aria-hidden />
-                            {t.stop}
+                            {liveEngine && live.stopping
+                              ? t.cancellingRun
+                              : t.stop}
                           </Button>
                         ) : (
                           <Button
                             key="run"
                             ref={runButton}
                             type="submit"
-                            disabled={!runnableRoles.length}
+                            disabled={!canStart}
                           >
                             <Play size={16} aria-hidden />
-                            {t.runDemo}
+                            {liveEngine ? t.runAction : t.runDemo}
                           </Button>
                         )}
                       </div>
@@ -532,7 +573,7 @@ export function Studio({
                       </div>
                     ))}
                   </section>
-                  {!running && (
+                  {!liveEngine && !running && (
                     <div className="studio-run-shortcuts">
                       <Button
                         variant="secondary"
@@ -553,6 +594,22 @@ export function Studio({
                           : t.apiKeys}
                       </Button>
                     </div>
+                  )}
+                  {liveEngine && !live.online && (
+                    <div className="studio-card studio-result" role="status">
+                      <p>{live.checked ? t.engineDown : t.connectingEngine}</p>
+                      <Button
+                        variant="secondary"
+                        onClick={() => void live.refresh()}
+                      >
+                        {t.retry}
+                      </Button>
+                    </div>
+                  )}
+                  {liveEngine && live.error && (
+                    <p role="alert" className="studio-result text-danger">
+                      {t.liveRequestError}
+                    </p>
                   )}
                   {progress.phase === "idle" ? (
                     <section
@@ -600,13 +657,21 @@ export function Studio({
                   )}
                 </div>
               ) : screen === "local" ? (
-                <LocalModels
-                  t={t}
-                  scenario={localScenario}
-                  onSettings={() => navigate("settings")}
-                />
+                liveEngine ? (
+                  <EngineLocalModels engine={liveEngine} t={t} />
+                ) : (
+                  <LocalModels
+                    t={t}
+                    scenario={localScenario}
+                    onSettings={() => navigate("settings")}
+                  />
+                )
               ) : screen === "agents" ? (
-                <AgentsScreen roles={roles} setRoles={setRoles} t={t} />
+                liveEngine ? (
+                  <EngineRoles inventory={live.inventory} t={t} />
+                ) : (
+                  <AgentsScreen roles={roles} setRoles={setRoles} t={t} />
+                )
               ) : screen === "models" ? (
                 <ModelsScreen t={t} />
               ) : screen === "files" ? (

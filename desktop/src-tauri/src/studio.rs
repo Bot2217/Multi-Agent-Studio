@@ -1,0 +1,305 @@
+use std::io::{BufRead, BufReader};
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::time::Duration;
+
+use reqwest::blocking::{Client, Response};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tauri::ipc::Channel;
+use tauri::{State, WebviewWindow};
+
+pub struct StudioSession {
+    enabled: bool,
+    port: AtomicU16,
+}
+
+impl StudioSession {
+    pub fn new() -> Self {
+        Self {
+            enabled: matches!(
+                std::env::var("ULEI_EXPERIMENTAL_STUDIO").as_deref(),
+                Ok("1")
+            ),
+            port: AtomicU16::new(0),
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn set_port(&self, port: u16) {
+        self.port.store(port, Ordering::SeqCst);
+    }
+
+    fn connection(&self, window: &WebviewWindow) -> Result<(u16, String), String> {
+        if !self.enabled || !studio_window(window) {
+            return Err("studio_disabled".into());
+        }
+        let port = self.port.load(Ordering::SeqCst);
+        if port == 0 || super::SIDECAR_EXITED.load(Ordering::SeqCst) {
+            return Err("engine_unavailable".into());
+        }
+        let token = super::engine_token().ok_or("engine_unavailable")?;
+        Ok((port, token))
+    }
+}
+
+fn studio_window(window: &WebviewWindow) -> bool {
+    if window.label() != "main" {
+        return false;
+    }
+    let Ok(url) = window.url() else {
+        return false;
+    };
+    let host = url.host_str();
+    matches!(
+        (url.scheme(), host),
+        ("tauri", Some("localhost")) | ("http", Some("tauri.localhost"))
+    ) || (cfg!(debug_assertions)
+        && url.scheme() == "http"
+        && host == Some("localhost")
+        && url.port() == Some(1420))
+}
+
+#[derive(Serialize)]
+pub struct StudioConfig {
+    locale: &'static str,
+}
+
+#[tauri::command]
+pub fn studio_config(
+    window: WebviewWindow,
+    session: State<'_, StudioSession>,
+) -> Option<StudioConfig> {
+    (session.enabled && studio_window(&window)).then(|| StudioConfig {
+        locale: super::ui_language(),
+    })
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct TaskInput {
+    text: String,
+    pipeline: String,
+    workspace: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum Operation {
+    Inventory,
+    LocalModels,
+    Create { input: TaskInput },
+    Start { id: String },
+    Cancel { id: String },
+}
+
+fn task_path(id: &str, action: &str) -> Result<String, String> {
+    let digits = id.strip_prefix("task_").ok_or("invalid_task")?;
+    if digits.is_empty() || !digits.bytes().all(|item| item.is_ascii_digit()) {
+        return Err("invalid_task".into());
+    }
+    Ok(format!("/api/v1/tasks/{id}/{action}"))
+}
+
+fn client(timeout: Duration) -> Result<Client, String> {
+    Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(timeout)
+        .build()
+        .map_err(|_| "engine_unavailable".into())
+}
+
+fn checked(response: reqwest::Result<Response>) -> Result<Response, String> {
+    let response = response.map_err(|_| "engine_unavailable")?;
+    if response.status().is_success() {
+        Ok(response)
+    } else {
+        Err(format!("engine_http_{}", response.status().as_u16()))
+    }
+}
+
+fn read_json(response: reqwest::Result<Response>) -> Result<Value, String> {
+    let response = checked(response)?;
+    serde_json::from_reader(response).map_err(|_| "invalid_engine_response".into())
+}
+
+fn post_task(
+    client: &Client,
+    base: &str,
+    token: &str,
+    id: &str,
+    action: &str,
+) -> Result<Value, String> {
+    let path = task_path(id, action)?;
+    read_json(
+        client
+            .post(format!("{base}{path}"))
+            .bearer_auth(token)
+            .send(),
+    )
+}
+
+#[tauri::command]
+pub async fn studio_request(
+    window: WebviewWindow,
+    session: State<'_, StudioSession>,
+    request: Operation,
+) -> Result<Value, String> {
+    let (port, token) = session.connection(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let client = client(Duration::from_secs(5))?;
+        let base = format!("http://127.0.0.1:{port}");
+        match request {
+            Operation::Inventory => {
+                let read = |route: &str| {
+                    read_json(
+                        client
+                            .get(format!("{base}/api/v1/{route}"))
+                            .bearer_auth(&token)
+                            .send(),
+                    )
+                };
+                Ok(serde_json::json!({ "agents": read("agents")?, "swarms": read("swarms")? }))
+            }
+            Operation::LocalModels => read_json(
+                client
+                    .get(format!("{base}/api/v1/models/local"))
+                    .bearer_auth(&token)
+                    .send(),
+            ),
+            Operation::Create { input } => {
+                let body = serde_json::to_vec(&input).map_err(|_| "invalid_task")?;
+                read_json(
+                    client
+                        .post(format!("{base}/api/v1/tasks"))
+                        .bearer_auth(&token)
+                        .header("content-type", "application/json")
+                        .body(body)
+                        .send(),
+                )
+            }
+            Operation::Start { id } => post_task(&client, &base, &token, &id, "run"),
+            Operation::Cancel { id } => post_task(&client, &base, &token, &id, "cancel"),
+        }
+    })
+    .await
+    .map_err(|_| "engine_unavailable")?
+}
+
+#[tauri::command]
+pub async fn studio_events(
+    window: WebviewWindow,
+    session: State<'_, StudioSession>,
+    id: String,
+    frames: Channel<Value>,
+) -> Result<(), String> {
+    let (port, token) = session.connection(&window)?;
+    let path = task_path(&id, "events")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let response = checked(
+            client(Duration::from_secs(24 * 60 * 60 + 30))?
+                .get(format!("http://127.0.0.1:{port}{path}"))
+                .bearer_auth(token)
+                .send(),
+        )?;
+        forward_sse(BufReader::new(response), |frame| {
+            frames.send(frame).map_err(|_| "stream_closed".into())
+        })
+    })
+    .await
+    .map_err(|_| "engine_unavailable")?
+}
+
+fn forward_sse(
+    reader: impl BufRead,
+    mut emit: impl FnMut(Value) -> Result<(), String>,
+) -> Result<(), String> {
+    for line in reader.lines() {
+        let line = line.map_err(|_| "engine_unavailable")?;
+        let Some(data) = line.strip_prefix("data:") else {
+            continue;
+        };
+        let frame: Value =
+            serde_json::from_str(data.trim_start()).map_err(|_| "invalid_engine_response")?;
+        let done = frame.get("version").and_then(Value::as_str) == Some("1")
+            && frame.get("type").and_then(Value::as_str) == Some("done");
+        emit(frame)?;
+        if done {
+            return Ok(());
+        }
+    }
+    Err("stream_closed".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    #[test]
+    fn task_routes_reject_path_fragments() {
+        assert_eq!(
+            task_path("task_0001", "cancel").unwrap(),
+            "/api/v1/tasks/task_0001/cancel"
+        );
+        for invalid in ["task_", "other_0001", "task_1/../admin", "task_01?foo=1"] {
+            assert!(task_path(invalid, "cancel").is_err());
+        }
+    }
+
+    #[test]
+    fn loopback_stream_authenticates_and_forwards_until_done() {
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut connection, _) = socket.accept().unwrap();
+            connection
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let headers = BufReader::new(&mut connection)
+                .lines()
+                .map(Result::unwrap)
+                .take_while(|line| !line.is_empty())
+                .collect::<Vec<_>>();
+            assert_eq!(headers[0], "GET /api/v1/tasks/task_0001/events HTTP/1.1");
+            assert!(headers
+                .iter()
+                .any(|line| line.eq_ignore_ascii_case("authorization: Bearer sample")));
+            let data = concat!(
+                ": keep-alive\r\n\r\n",
+                "data: {\"type\":\"start\",\"version\":\"1\"}\r\n\r\n",
+                "data: {\"type\":\"done\",\"version\":\"2\"}\r\n\r\n",
+                "data: {\"type\":\"done\",\"version\":\"1\"}\r\n\r\n",
+            );
+            write!(
+                connection,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{data}",
+                data.len()
+            )
+            .unwrap();
+        });
+        let response = checked(
+            client(Duration::from_secs(3))
+                .unwrap()
+                .get(format!(
+                    "http://127.0.0.1:{port}/api/v1/tasks/task_0001/events"
+                ))
+                .bearer_auth("sample")
+                .send(),
+        )
+        .unwrap();
+        let mut frames = Vec::new();
+        forward_sse(BufReader::new(response), |frame| {
+            frames.push(frame);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames.last().unwrap()["version"], "1");
+        server.join().unwrap();
+    }
+}

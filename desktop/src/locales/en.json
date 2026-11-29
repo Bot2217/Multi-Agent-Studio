@@ -217,5 +217,16 @@
   "offlineRun": "No network. Choose a local model to run.",
   "noKeyRole": "Key unavailable",
   "runFilesCount": "3 files in the project folder",
-  "runKeyReady": "Keys available"
+  "runKeyReady": "Keys available",
+  "liveLabel": "Live run",
+  "liveDescription": "The local engine runs the task in the selected folder.",
+  "runAction": "Run task",
+  "connectingEngine": "Connecting to the engine…",
+  "liveRequestError": "The engine request failed. Check the connection and try again.",
+  "cancellingRun": "Stopping…",
+  "liveRolesNote": "Current configuration of the roles defined in the engine.",
+  "liveModelsNote": "Current model status from the local engine.",
+  "disabledRole": "Role disabled",
+  "refreshLive": "Refresh list",
+  "liveData": "Engine data"
 }

@@ -1,4 +1,3 @@
-import type { PreviewRole } from "./studio-sections";
 import type { RunEvent } from "../contract/run-state";
 import type { Messages } from "../locales";
 
@@ -17,7 +16,7 @@ export type DemoMode = keyof typeof modes;
 export function demoEvents(
   taskId: string,
   mode: DemoMode,
-  roles: PreviewRole[],
+  roles: ReadonlyArray<{ id: string }>,
   t: Messages,
 ): RunEvent[] {
   const context = { version: "1" as const, task_id: taskId };
