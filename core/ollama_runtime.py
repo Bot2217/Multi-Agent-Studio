@@ -7,7 +7,6 @@ import json
 import os
 import platform
 import shutil
-import ssl
 import subprocess
 import sys
 import tarfile
@@ -19,10 +18,10 @@ from typing import Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-import certifi
 import psutil
 import zstandard
 
+from core.http_trust import https_context
 from core.i18n import t
 from core.local_runtime import (
     InstalledModel,
@@ -109,10 +108,8 @@ class UrllibClient:
         dest.parent.mkdir(parents=True, exist_ok=True)
         partial = dest.with_suffix(dest.suffix + ".part")
         try:
-            trust = ssl.create_default_context()
-            trust.load_verify_locations(cafile=certifi.where())
             request = Request(url, headers={"User-Agent": "ulei"})
-            with urlopen(request, timeout=60, context=trust) as response:
+            with urlopen(request, timeout=60, context=https_context()) as response:
                 total = int(response.headers.get("Content-Length") or 0)
                 done = 0
                 with partial.open("wb") as handle:

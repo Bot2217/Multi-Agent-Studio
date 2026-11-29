@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -128,8 +129,8 @@ def connections_router() -> APIRouter:
         if server.transport != "http":
             raise HTTPException(409, "mcp_check_requires_http")
         try:
-            client = open_client(server)
-            return {"tools": [item.name for item in client.list_tools()]}
+            with closing(open_client(server)) as client:
+                return {"tools": [item.name for item in client.list_tools()]}
         except Exception:
             raise HTTPException(503, "mcp_unavailable") from None
 
