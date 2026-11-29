@@ -36,13 +36,24 @@ import { useLiveEngine, type LiveEngine } from "./live-engine";
 import { EngineRoles } from "./live-sections";
 import { EngineLocalModels } from "./live-local-models";
 import { ProjectFiles } from "./live-project-files";
-import { LiveConnections } from "./live-connections";
+import { LiveConnections, LiveProviderCatalogue } from "./live-connections";
 import { LivePreferences } from "./live-preferences";
 import { useStudioPreferences } from "./use-studio-preferences";
 import "./studio.css";
 import "./studio-sections.css";
 import "./local-models.css";
 
+const providerKeys: Record<string, string> = {
+  gemini: "GOOGLE_API_KEY",
+  openai: "OPENAI_API_KEY",
+  anthropic: "ANTHROPIC_API_KEY",
+  openrouter: "OPENROUTER_API_KEY",
+  deepseek: "DEEPSEEK_API_KEY",
+  groq: "GROQ_API_KEY",
+  xai: "XAI_API_KEY",
+  mistral: "MISTRAL_API_KEY",
+  cerebras: "CEREBRAS_API_KEY",
+};
 const screens = [
   { id: "run", label: "runScreen", Icon: Play },
   { id: "agents", label: "agentsScreen", Icon: Bot },
@@ -111,6 +122,25 @@ export function Studio({
   const [path, setPath] = useState<"cloud" | "local" | null>(null);
   const [updateOpen, setUpdateOpen] = useState(updateAvailable);
   const [updateError, setUpdateError] = useState(false);
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null);
+  const [updating, setUpdating] = useState(false);
+
+  useEffect(() => {
+    if (!liveEngine) return;
+    let current = true;
+    void liveEngine
+      .checkUpdate()
+      .then((version) => {
+        if (current && version) {
+          setUpdateVersion(version);
+          setUpdateOpen(true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [liveEngine]);
   const [task, setTask] = useState("");
   const [folder, setFolder] = useState(liveEngine ? "" : "~/work/demo");
   const [project, setProject] = useState<string | null>(null);
@@ -123,6 +153,41 @@ export function Studio({
   const live = useLiveEngine(liveEngine);
   const settings = useStudioPreferences(liveEngine, live.online);
   const loadedSettings = useRef(false);
+  const checkedOnboarding = useRef(false);
+  useEffect(() => {
+    if (
+      !liveEngine ||
+      checkedOnboarding.current ||
+      !settings.preferences ||
+      !settings.keys
+    )
+      return;
+    if (
+      settings.preferences.onboarding_seen ||
+      Object.values(settings.keys).some(Boolean)
+    ) {
+      checkedOnboarding.current = true;
+      return;
+    }
+    let current = true;
+    void liveEngine
+      .localModels()
+      .then((models) => {
+        if (!current) return;
+        checkedOnboarding.current = true;
+        if (
+          !models.some(
+            ({ state }) => state === "installed" || state === "running",
+          )
+        )
+          setOnboarding(true);
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [liveEngine, settings.keys, settings.preferences]);
+
   const [localRoleModels, setLocalRoleModels] = useState<string[]>([]);
   useEffect(() => {
     if (loadedSettings.current || !settings.preferences) return;
@@ -130,6 +195,7 @@ export function Studio({
     loadedSettings.current = true;
     setMode(saved.theme);
     setPalette(saved.palette);
+    setFolder((current) => current || saved.workspace_path);
     if (saved.language !== "auto") setLocale(saved.language);
   }, [settings.preferences]);
   useEffect(() => {
@@ -159,7 +225,8 @@ export function Studio({
       screen === "agents" ||
       screen === "local" ||
       screen === "files" ||
-      screen === "settings");
+      screen === "settings" ||
+      screen === "models");
   const [pendingFrames, setPendingFrames] = useState<
     ReturnType<typeof demoEvents>
   >([]);
@@ -179,9 +246,11 @@ export function Studio({
           enabled && modes[pipeline].agents.some((agent) => agent === id),
       );
   function canRunRole(role: (typeof activeRoles)[number], index: number) {
+    const provider = role.model.split("/")[0];
+    if (provider === "ollama_chat") return true;
+    if (liveEngine)
+      return !settings.keys || !!settings.keys[providerKeys[provider]];
     return (
-      !!liveEngine ||
-      role.model.startsWith("ollama_chat/") ||
       runAvailability === "ready" ||
       (runAvailability === "partial" && index === 0)
     );
@@ -226,10 +295,31 @@ export function Studio({
     (running ? stopButton : runButton).current?.focus();
   }, [running]);
 
+  function finishOnboarding() {
+    setOnboarding(false);
+    if (liveEngine) void settings.save({ onboarding_seen: true });
+  }
+
   function navigate(target: Screen) {
     if (target === screen && !onboarding) heading.current?.focus();
     setScreen(target);
-    setOnboarding(false);
+    if (onboarding) finishOnboarding();
+  }
+
+  async function installUpdate() {
+    if (!liveEngine || !updateVersion) {
+      setUpdateError(true);
+      return;
+    }
+    if (running || updating) return;
+    setUpdating(true);
+    setUpdateError(false);
+    try {
+      await liveEngine.installUpdate(updateVersion);
+    } catch {
+      setUpdateError(true);
+      setUpdating(false);
+    }
   }
 
   function changeMode(value: Mode) {
@@ -256,6 +346,7 @@ export function Studio({
       if (selected) {
         setProject(selected);
         setFolder(selected);
+        void settings.save({ workspace_path: selected });
       }
     } catch {
       setProjectError(true);
@@ -436,7 +527,15 @@ export function Studio({
                     <Laptop size={32} aria-hidden />
                   )}
                   <h2>{path === "cloud" ? t.cloudPath : t.localPath}</h2>
-                  <p>{path === "cloud" ? t.connectBody : t.localPending}</p>
+                  <p>
+                    {liveEngine
+                      ? path === "cloud"
+                        ? t.liveKeysHint
+                        : t.liveModelsNote
+                      : path === "cloud"
+                        ? t.connectBody
+                        : t.localPending}
+                  </p>
                   {path === "cloud" && (
                     <p className="studio-disclosure">{t.keyNotice}</p>
                   )}
@@ -447,7 +546,9 @@ export function Studio({
                     <Button
                       onClick={() => {
                         setTask(t.exampleTask);
-                        setOnboarding(false);
+                        if (liveEngine)
+                          navigate(path === "cloud" ? "settings" : "local");
+                        else finishOnboarding();
                       }}
                     >
                       {t.continue}
@@ -482,7 +583,7 @@ export function Studio({
                   </Button>
                 </>
               )}
-              <Button variant="quiet" onClick={() => setOnboarding(false)}>
+              <Button variant="quiet" onClick={finishOnboarding}>
                 {t.skip}
               </Button>
             </section>
@@ -725,7 +826,9 @@ export function Studio({
                   )}
                   {liveEngine && live.error && (
                     <p role="alert" className="studio-result text-danger">
-                      {t.liveRequestError}
+                      {live.error === "workspace"
+                        ? t.invalidWorkspace
+                        : t.liveRequestError}
                     </p>
                   )}
                   {progress.phase === "idle" ? (
@@ -800,7 +903,11 @@ export function Studio({
                   <AgentsScreen roles={roles} setRoles={setRoles} t={t} />
                 )
               ) : screen === "models" ? (
-                <ModelsScreen t={t} />
+                liveEngine ? (
+                  <LiveProviderCatalogue engine={liveEngine} t={t} />
+                ) : (
+                  <ModelsScreen t={t} />
+                )
               ) : screen === "files" ? (
                 liveEngine ? (
                   <ProjectFiles
@@ -838,32 +945,45 @@ export function Studio({
           )}
         </main>
       </div>
-      <Dialog.Root open={updateOpen} onOpenChange={setUpdateOpen}>
+      <Dialog.Root
+        open={updateOpen}
+        onOpenChange={(open) => {
+          if (!updating) setUpdateOpen(open);
+        }}
+      >
         <Dialog.Portal>
           <Dialog.Overlay className="studio-overlay" />
           <Dialog.Content className="studio-dialog">
             <Dialog.Title>{t.updateTitle}</Dialog.Title>
-            <Dialog.Description>{t.updateBody}</Dialog.Description>
+            <Dialog.Description>
+              {t.updateBody} {updateVersion}
+            </Dialog.Description>
             <Dialog.Close asChild>
               <Button
                 variant="quiet"
                 className="studio-dialog-close"
                 aria-label={t.close}
+                disabled={updating}
               >
                 <X size={20} aria-hidden />
               </Button>
             </Dialog.Close>
             {updateError && (
               <p role="alert" className="text-danger">
-                {t.updateError}
+                {liveEngine ? t.liveUpdateFailed : t.updateError}
               </p>
             )}
             <div className="studio-actions">
               <Dialog.Close asChild>
-                <Button variant="secondary">{t.later}</Button>
+                <Button variant="secondary" disabled={updating}>
+                  {t.later}
+                </Button>
               </Dialog.Close>
-              <Button onClick={() => setUpdateError(true)}>
-                {t.updateAction}
+              <Button
+                disabled={updating || running}
+                onClick={() => void installUpdate()}
+              >
+                {updating ? t.updatingStudio : t.updateAction}
               </Button>
             </div>
           </Dialog.Content>

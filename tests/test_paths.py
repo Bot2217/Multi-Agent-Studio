@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 from core.paths import data_root, migrate_user_files
@@ -31,8 +32,11 @@ def test_desktop_data_dir_is_ulei(monkeypatch, tmp_path):
     monkeypatch.setenv("MAS_DESKTOP", "1")
     monkeypatch.delenv("MAS_DATA_DIR", raising=False)
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-    assert data_root() == tmp_path / "ulei"
-    assert (tmp_path / "ulei").is_dir()
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    base = tmp_path / "Library" / "Application Support" if sys.platform == "darwin" else tmp_path
+    assert data_root() == base / "ulei"
+    assert (base / "ulei").is_dir()
 
 
 def test_migrate_skips_the_destination_itself(tmp_path):

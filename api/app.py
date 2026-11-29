@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -20,6 +21,7 @@ from api.preferences import preferences_router, read_preferences, role_config
 from api.runner import engine_runner
 from api.trust import LocalTrust
 from contracts.v1 import CONTRACT_VERSION, DoneEvent, ErrorEvent, LocalModelStatus, Task
+from core.paths import data_root
 from core.ui_helpers import load_keys_from_env, load_user_settings
 from tools.power import PowerManager
 
@@ -128,6 +130,7 @@ class Engine:
                     timeout_s,
                     api_keys=load_keys_from_env(),
                     config=config,
+                    backup_dir=str(data_root() / "backups"),
                     mcp_clients=clients,
                     max_steps=preferences.max_steps,
                     shell_timeout=preferences.shell_timeout,
@@ -212,10 +215,24 @@ def create_app(
     def tasks():
         return [item.model_dump() for item in engine.book.tasks.values()]
 
+    def validated_workspace(raw: str) -> str:
+        try:
+            target = Path(raw.strip()).expanduser()
+            if not raw.strip() or not target.is_absolute():
+                raise ValueError
+            target = target.resolve()
+            ancestor = next((path for path in (target, *target.parents) if path.exists()), None)
+            if ancestor is None or not ancestor.is_dir() or not os.access(ancestor, os.W_OK):
+                raise ValueError
+        except (ValueError, OSError, RuntimeError):
+            raise HTTPException(422, "invalid_workspace") from None
+        return str(target)
+
     @app.post("/api/v1/tasks", status_code=201)
     def create_task(body: TaskBody):
+        workspace = validated_workspace(body.workspace) if token else body.workspace
         try:
-            task = engine.book.create(body.text, body.pipeline, body.workspace)
+            task = engine.book.create(body.text, body.pipeline, workspace)
         except KeyError:
             raise HTTPException(status_code=400, detail="unknown_pipeline") from None
         return task.model_dump()

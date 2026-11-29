@@ -7,6 +7,7 @@ import json
 import os
 import platform
 import shutil
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -17,6 +18,10 @@ from pathlib import Path
 from typing import Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+import certifi
+import psutil
+import zstandard
 
 from core.i18n import t
 from core.local_runtime import (
@@ -31,8 +36,8 @@ DOWNLOAD_ROOT = "https://github.com/ollama/ollama/releases/latest/download/"
 ASSETS = {
     ("win32", "amd64"): "ollama-windows-amd64.zip",
     ("win32", "arm64"): "ollama-windows-arm64.zip",
-    ("linux", "x86_64"): "ollama-linux-amd64.tgz",
-    ("linux", "aarch64"): "ollama-linux-arm64.tgz",
+    ("linux", "x86_64"): "ollama-linux-amd64.tar.zst",
+    ("linux", "aarch64"): "ollama-linux-arm64.tar.zst",
     ("darwin", "x86_64"): "ollama-darwin.tgz",
     ("darwin", "arm64"): "ollama-darwin.tgz",
 }
@@ -104,7 +109,10 @@ class UrllibClient:
         dest.parent.mkdir(parents=True, exist_ok=True)
         partial = dest.with_suffix(dest.suffix + ".part")
         try:
-            with urlopen(Request(url, headers={"User-Agent": "ulei"}), timeout=60) as response:
+            trust = ssl.create_default_context()
+            trust.load_verify_locations(cafile=certifi.where())
+            request = Request(url, headers={"User-Agent": "ulei"})
+            with urlopen(request, timeout=60, context=trust) as response:
                 total = int(response.headers.get("Content-Length") or 0)
                 done = 0
                 with partial.open("wb") as handle:
@@ -185,14 +193,10 @@ class OllamaRuntime:
             return 0
 
     def ram_free(self) -> int | None:
-        if sys.platform.startswith("linux"):
-            try:
-                for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
-                    if line.startswith("MemAvailable:"):
-                        return int(line.split()[1]) * 1024
-            except (OSError, ValueError, IndexError):
-                return None
-        return None
+        try:
+            return psutil.virtual_memory().available
+        except (OSError, NotImplementedError):
+            return None
 
     def log_tail(self, limit: int = 200) -> str:
         lines = list(self._log)[-limit:]
@@ -234,7 +238,7 @@ class OllamaRuntime:
         on_progress(t("ollama.unpacking"), 0, 0)
         try:
             _extract(archive, self.home)
-        except (OSError, tarfile.TarError, zipfile.BadZipFile) as exc:
+        except (OSError, tarfile.TarError, zipfile.BadZipFile, zstandard.ZstdError) as exc:
             raise LocalRuntimeError("download_failed", t("ollama.archive_bad")) from exc
         finally:
             archive.unlink(missing_ok=True)
@@ -435,6 +439,14 @@ def _extract(archive: Path, dest: Path) -> None:
     if archive.suffix == ".zip":
         with zipfile.ZipFile(archive) as handle:
             handle.extractall(dest)
+        return
+    if archive.suffix == ".zst":
+        with (
+            archive.open("rb") as source,
+            zstandard.ZstdDecompressor().stream_reader(source) as reader,
+            tarfile.open(fileobj=reader, mode="r|") as handle,
+        ):
+            handle.extractall(dest, filter="data")
         return
     with tarfile.open(archive, "r:*") as handle:
         handle.extractall(dest, filter="data")

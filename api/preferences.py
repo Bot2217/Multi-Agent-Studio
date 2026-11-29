@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from copy import deepcopy
 from typing import Literal
@@ -11,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
 
 from core.catalog import load_models_catalog, runnable_models
+from core.paths import data_root
 from core.themes import migrate_appearance
 from core.ui_helpers import (
     KEY_NAMES,
@@ -31,6 +33,8 @@ class Preferences(BaseModel):
     shell_timeout: int = Field(default=120, ge=10, le=300)
     keep_awake: bool = True
     keep_display: bool = False
+    onboarding_seen: bool = False
+    workspace_path: str = Field(default="", max_length=4096)
 
     ollama_base: str = Field(default="http://127.0.0.1:11434", max_length=250)
     ollama_models_dir: str = Field(default="", max_length=1500)
@@ -79,17 +83,23 @@ class KeyChange(BaseModel):
 def read_preferences(raw: dict | None = None) -> Preferences:
     raw = load_user_settings() if raw is None else raw
     theme, palette = migrate_appearance(raw.get("theme"), raw.get("palette"))
-    values = {"theme": theme, "palette": palette}
+    values = {
+        "theme": theme,
+        "palette": palette,
+        "workspace_path": os.getenv("WORKSPACE_PATH") or str(data_root() / "workspace"),
+    }
     for key in (
         "language",
         "max_steps",
         "shell_timeout",
         "keep_awake",
         "keep_display",
+        "onboarding_seen",
+        "workspace_path",
         "ollama_base",
         "ollama_models_dir",
     ):
-        if key not in raw:
+        if key not in raw or (key == "workspace_path" and not raw[key]):
             continue
         try:
             values[key] = getattr(Preferences.model_validate({key: raw[key]}), key)
@@ -121,6 +131,23 @@ def role_config(base: dict, settings: dict | None = None) -> dict:
 
 def preferences_router(config: dict) -> APIRouter:
     router = APIRouter()
+
+    @router.get("/api/v1/models/providers")
+    def provider_catalogue():
+        fields = (
+            "litellm",
+            "name",
+            "provider",
+            "billing",
+            "price_status",
+            "price_input_per_1m",
+            "price_output_per_1m",
+            "context",
+            "best_for",
+            "source",
+            "last_verified",
+        )
+        return [{key: model.get(key) for key in fields} for model in load_models_catalog().values()]
 
     @router.get("/api/v1/preferences")
     def settings():

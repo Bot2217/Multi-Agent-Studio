@@ -7,12 +7,13 @@ import type {
   McpServer,
   TaskInput,
 } from "../src/shell/live-engine";
+import data from "../src/shell/fixtures/studio-data.json";
 import { Studio } from "../src/shell/studio";
 import type { Locale } from "../src/locales";
 
 const inventory: Inventory = {
   agents: [
-    { id: "developer", name: "Test engine agent", model: "fixture/model" },
+    { id: "developer", name: "Test engine agent", model: "gemini/fixture" },
   ],
   swarms: [{ id: "code_only", name: "Fixture pipeline", steps: ["developer"] }],
 };
@@ -50,8 +51,7 @@ function simulatedEngine(scenario: string): LiveEngine {
     },
   ];
   let model:
-    | import("../src/contract/ulei-contract-v1").LocalModelStatus
-    | null = null;
+    import("../src/contract/ulei-contract-v1").LocalModelStatus | null = null;
   let nextState: "paused" | "missing" | null = null;
   let preferences: Preferences = {
     theme: "auto",
@@ -61,13 +61,22 @@ function simulatedEngine(scenario: string): LiveEngine {
     shell_timeout: 120,
     keep_awake: true,
     keep_display: false,
+    onboarding_seen: false,
+    workspace_path: "/tmp/ulei-workspace",
     ollama_base: "http://127.0.0.1:11434",
     ollama_models_dir: "",
   };
-  const keys: Record<string, boolean> = {};
+  const firstRun = scenario === "first-run";
+  const keys: Record<string, boolean> = { GOOGLE_API_KEY: !firstRun };
   let mcp: McpServer[] = [];
   let savedAgent = inventory.agents[0];
   return {
+    async checkUpdate() {
+      return scenario === "update" ? "0.2.0" : null;
+    },
+    async installUpdate() {
+      throw Error("fixture_install_failed");
+    },
     async pickProject() {
       return "/tmp/ulei-fixture";
     },
@@ -121,6 +130,9 @@ function simulatedEngine(scenario: string): LiveEngine {
       mcp = mcp.filter((item) => item.name !== name);
       return {};
     },
+    async providerCatalogue() {
+      return data.models;
+    },
     async providerKeys() {
       return { ...keys };
     },
@@ -158,7 +170,9 @@ function simulatedEngine(scenario: string): LiveEngine {
         nextState = null;
       }
       return [
-        { name: "fixture:3b", state: "running" },
+        ...(!firstRun
+          ? [{ name: "fixture:3b", state: "running" } as const]
+          : []),
         ...(model ? [model] : []),
       ];
     },
@@ -266,4 +280,14 @@ export const Stop: Story = {
 export const EarlyStop: Story = {
   name: "Остановка до старта",
   args: { scenario: "early-stop" },
+};
+
+export const Update: Story = {
+  name: "Ответ обновления из Tauri",
+  args: { scenario: "update" },
+};
+
+export const FirstRun: Story = {
+  name: "Настройка первого запуска",
+  args: { scenario: "first-run" },
 };

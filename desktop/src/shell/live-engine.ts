@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { Catalogue } from "./studio-sections";
 import { emptyRun, receiveEvent } from "../contract/run-state";
 import type {
   Agent,
@@ -68,6 +69,8 @@ export type Preferences = {
   shell_timeout: number;
   keep_awake: boolean;
   keep_display: boolean;
+  onboarding_seen: boolean;
+  workspace_path: string;
   ollama_base: string;
   ollama_models_dir: string;
 };
@@ -79,6 +82,9 @@ export type RoleChanges = {
 
 export interface LiveEngine {
   inventory(): Promise<Inventory>;
+  providerCatalogue(): Promise<Catalogue>;
+  checkUpdate(): Promise<string | null>;
+  installUpdate(version: string): Promise<void>;
   preferences(): Promise<Preferences>;
   savePreferences(changes: Partial<Preferences>): Promise<Preferences>;
   saveRole(name: string, changes: RoleChanges): Promise<unknown>;
@@ -112,6 +118,10 @@ function taskOperation(operation: TaskOperation["operation"], id: string) {
 }
 
 export const tauriEngine: LiveEngine = {
+  providerCatalogue: () =>
+    invoke("studio_request", { request: { operation: "provider_catalogue" } }),
+  checkUpdate: () => invoke("studio_check_update"),
+  installUpdate: (version) => invoke("studio_install_update", { version }),
   preferences: () =>
     invoke("studio_request", { request: { operation: "preferences" } }),
   savePreferences: (changes) =>
@@ -183,7 +193,7 @@ export function useLiveEngine(engine?: LiveEngine) {
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [progress, setProgress] = useState(emptyRun);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<"request" | "workspace" | null>(null);
   const active = useRef<ActiveRun | null>(null);
   const readyRequest = useRef(0);
 
@@ -234,7 +244,7 @@ export function useLiveEngine(engine?: LiveEngine) {
       run.cancelling = false;
       run.stopRequested = false;
       setStopping(false);
-      setError(true);
+      setError("request");
     }
   }
 
@@ -247,7 +257,7 @@ export function useLiveEngine(engine?: LiveEngine) {
     };
     active.current = run;
     setProgress(emptyRun);
-    setError(false);
+    setError(null);
     setRunning(true);
     let startAttempted = false;
     try {
@@ -279,8 +289,8 @@ export function useLiveEngine(engine?: LiveEngine) {
           if (attempt === 1) throw failure;
         }
       }
-    } catch {
-      setError(true);
+    } catch (failure) {
+      setError(failure === "invalid_workspace" ? "workspace" : "request");
       setProgress((current) => ({ ...current, phase: "failed" }));
       if (startAttempted && run.id && !run.cancelling) {
         void engine.cancel(run.id).catch(() => {});
@@ -299,7 +309,7 @@ export function useLiveEngine(engine?: LiveEngine) {
     if (!run || run.stopRequested) return;
     run.stopRequested = true;
     setStopping(true);
-    setError(false);
+    setError(null);
     void cancel(run);
   }
 

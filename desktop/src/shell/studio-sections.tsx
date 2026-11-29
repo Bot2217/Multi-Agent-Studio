@@ -9,6 +9,7 @@ import data from "./fixtures/studio-data.json";
 export const roleDefaults = data.agents;
 export type PreviewRole = (typeof roleDefaults)[number];
 const models = data.models;
+export type Catalogue = typeof models;
 const bills = {
   free: "billFree",
   freemium: "billFreemium",
@@ -158,12 +159,18 @@ function ModelPicker({
   );
 }
 
-export function ModelsScreen({ t }: { t: Messages }) {
+export function ModelsScreen({
+  t,
+  catalogue = models,
+}: {
+  t: Messages;
+  catalogue?: Catalogue;
+}) {
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   const filterId = useId();
-  const list = models.filter(
+  const list = catalogue.filter(
     ({ name, provider, litellm, billing }) =>
       (filter === "all" ||
         filter === billing ||
@@ -198,7 +205,7 @@ export function ModelsScreen({ t }: { t: Messages }) {
         </label>
       </div>
       <p role="status">
-        {t.shown} {list.length} {t.ofTotal} {models.length}
+        {t.shown} {list.length} {t.ofTotal} {catalogue.length}
       </p>
       {list.length ? (
         <div

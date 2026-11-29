@@ -23,7 +23,7 @@ test("live run consumes a replay without duplicating logs", async ({
   await expect(
     page.getByRole("log").getByText("Fixture log from API"),
   ).toHaveCount(1);
-  await expect(page.getByText("fixture/model")).toBeVisible();
+  await expect(page.getByText("gemini/fixture")).toBeVisible();
   await expect(
     page.getByRole("link", { name: "Download report" }),
   ).toBeVisible();
@@ -170,4 +170,43 @@ test("live settings invoke SSH and inspect an HTTP MCP server", async ({
   await page.getByRole("button", { name: "Save server" }).click();
   await page.getByRole("button", { name: "Check connection" }).click();
   await expect(page.getByText("fixture_list")).toBeVisible();
+});
+
+test("a failed signed update can be dismissed", async ({ page }) => {
+  await page.goto(
+    "/iframe.html?id=ulei-engine--update&globals=locale:en;mode:dark",
+  );
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText(/0\.2\.0/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Install and restart" }).click();
+  await expect(dialog.getByRole("alert")).toContainText(
+    "The current version is still available",
+  );
+  await dialog.getByRole("button", { name: "Later" }).click();
+  await expect(dialog).toBeHidden();
+});
+
+test("first run opens key settings and returns to a runnable example", async ({
+  page,
+}) => {
+  await page.goto(
+    "/iframe.html?id=ulei-engine--first-run&globals=locale:en;mode:dark",
+  );
+  await page.getByRole("button", { name: /Google API key/ }).click();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByLabel("New key").fill("fixture-not-real");
+  await page.getByRole("button", { name: "Save keys" }).click();
+  await expect(page.getByRole("button", { name: "Remove key" })).toBeVisible();
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: "Run", exact: true })
+    .click();
+  await expect(
+    page.getByRole("textbox", { name: "Project folder" }),
+  ).toHaveValue("/tmp/ulei-workspace");
+  await page.getByRole("button", { name: "Run task", exact: true }).click();
+  await expect(
+    page.getByText("Fixture result from API", { exact: true }),
+  ).toBeVisible();
 });
