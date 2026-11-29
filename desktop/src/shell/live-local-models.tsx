@@ -1,3 +1,5 @@
+import * as Dialog from "@radix-ui/react-dialog";
+import { LiveOllamaRuntime } from "./live-ollama-runtime";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Button } from "../components/ui/button";
 import { Field } from "../components/ui/field";
@@ -40,6 +42,8 @@ export function EngineLocalModels({
   const [selection, setSelection] = useState("");
   const [revision, setRevision] = useState(0);
   const [pending, setPending] = useState<Record<string, TransferAction>>({});
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [transferError, setTransferError] = useState<string | null>(null);
   const operations = useRef(new Map<string, TransferAction>());
   const readId = useRef(0);
@@ -158,18 +162,34 @@ export function EngineLocalModels({
     setRevision((value) => value + 1);
   }
 
+  async function removeModel() {
+    if (!deleting || deleteBusy) return;
+    setDeleteBusy(true);
+    try {
+      await engine.deleteModel(deleting);
+      setDeleting(null);
+      void refresh();
+    } catch {
+      setTransferError(deleting);
+      setDeleting(null);
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
   return (
     <div className="local-grid">
-      <section className="studio-card local-runtime">
-        <h2>Ollama</h2>
-        <p>{t.liveModelsNote}</p>
-        <p>{t.runtimeControlsPending}</p>
-        <div className="studio-actions">
-          <Button variant="secondary" onClick={refreshScreen}>
-            {t.refreshLive}
-          </Button>
-        </div>
-      </section>
+      <LiveOllamaRuntime
+        t={t}
+        engine={engine}
+        revision={revision}
+        refreshModels={() => void refresh()}
+      />
+      <div className="local-runtime studio-actions">
+        <Button variant="secondary" onClick={refreshScreen}>
+          {t.refreshLive}
+        </Button>
+      </div>
       {transferError && (
         <p className="local-runtime text-danger" role="alert">
           {t.transferError} <code>{transferError}</code>
@@ -288,6 +308,14 @@ export function EngineLocalModels({
                 {isPending(model.name) && (
                   <p role="status">{t.transferPending}</p>
                 )}
+                {(model.state === "installed" || model.state === "running") && (
+                  <Button
+                    variant="quiet"
+                    onClick={() => setDeleting(model.name)}
+                  >
+                    {t.remove}
+                  </Button>
+                )}
                 {transferActive(model.state) && (
                   <>
                     <progress
@@ -328,6 +356,36 @@ export function EngineLocalModels({
           </ul>
         )}
       </section>
+      <Dialog.Root
+        open={deleting !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleteBusy) setDeleting(null);
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="studio-overlay" />
+          <Dialog.Content className="studio-dialog">
+            <Dialog.Title>{t.confirmRemove}</Dialog.Title>
+            <Dialog.Description>
+              {t.removeNote} <code>{deleting}</code>
+            </Dialog.Description>
+            <div className="studio-actions">
+              <Dialog.Close asChild>
+                <Button variant="secondary" disabled={deleteBusy}>
+                  {t.cancel}
+                </Button>
+              </Dialog.Close>
+              <Button
+                variant="danger"
+                disabled={deleteBusy}
+                onClick={() => void removeModel()}
+              >
+                {t.remove}
+              </Button>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </div>
   );
 }

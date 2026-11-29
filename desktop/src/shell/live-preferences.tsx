@@ -73,6 +73,8 @@ export function LivePreferences({
       shell_timeout: Number(values.get("shell_timeout")),
       keep_awake: values.has("keep_awake"),
       keep_display: values.has("keep_display"),
+      ollama_base: String(values.get("ollama_base")).trim(),
+      ollama_models_dir: String(values.get("ollama_models_dir")).trim(),
     });
     setSettingsState(ok ? "saved" : "failed");
     setSettingsBusy(false);
@@ -200,6 +202,21 @@ export function LivePreferences({
                 required
               />
             </div>
+            <div className="studio-form-options">
+              <Field
+                label={t.ollamaAddress}
+                type="url"
+                name="ollama_base"
+                defaultValue={preferences.ollama_base}
+                required
+              />
+              <Field
+                label={t.ollamaFolder}
+                name="ollama_models_dir"
+                defaultValue={preferences.ollama_models_dir}
+              />
+            </div>
+            <p>{t.ollamaRestart}</p>
             <label className="studio-check">
               <input
                 name="keep_awake"

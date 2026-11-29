@@ -128,6 +128,12 @@ class DownloadManager:
                 slot.status = slot.status.model_copy(update={"state": "error", "message": failure})
             slot.thread = None
 
+    def forget(self, name: str) -> None:
+        with self._lock:
+            slot = self._slots.get(name)
+            if slot is not None and slot.thread is None:
+                del self._slots[name]
+
     def _write(self, name: str, **fields) -> None:
         with self._lock:
             slot = self._slots[name]

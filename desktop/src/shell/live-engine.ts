@@ -26,6 +26,25 @@ export type LocalCatalogueItem = {
 };
 type TaskOperation = { operation: "start" | "cancel"; id: string };
 
+export type OllamaAction = "install" | "cancel" | "start";
+export type OllamaStatus = {
+  runtime: {
+    running: boolean;
+    external: boolean;
+    binary: string;
+    error: string;
+    gpu_note: string;
+  };
+  installation: {
+    state: "idle" | "installing" | "error";
+    completed: number;
+    total: number;
+    message: string;
+  };
+  disk_bytes: number;
+  ram_bytes: number | null;
+  log: string;
+};
 export type ProjectListing = {
   entries: Array<{ name: string; directory: boolean }>;
   truncated: boolean;
@@ -40,6 +59,8 @@ export type Preferences = {
   shell_timeout: number;
   keep_awake: boolean;
   keep_display: boolean;
+  ollama_base: string;
+  ollama_models_dir: string;
 };
 export type RoleChanges = {
   enabled?: boolean | null;
@@ -58,6 +79,9 @@ export interface LiveEngine {
   listProject(path: string): Promise<ProjectListing>;
   readProject(path: string): Promise<ProjectPreview>;
   localModels(): Promise<LocalModelStatus[]>;
+  ollamaStatus(): Promise<OllamaStatus>;
+  controlOllama(action: OllamaAction): Promise<unknown>;
+  deleteModel(name: string): Promise<unknown>;
   modelCatalogue(query: string, fits: boolean): Promise<LocalCatalogueItem[]>;
   transferModel(
     name: string,
@@ -95,6 +119,14 @@ export const tauriEngine: LiveEngine = {
   readProject: (path) => invoke("studio_read_project", { path }),
   inventory: () =>
     invoke("studio_request", { request: { operation: "inventory" } }),
+  ollamaStatus: () =>
+    invoke("studio_request", { request: { operation: "ollama_status" } }),
+  controlOllama: (action) =>
+    invoke("studio_request", {
+      request: { operation: "ollama_control", action },
+    }),
+  deleteModel: (name) =>
+    invoke("studio_request", { request: { operation: "delete_model", name } }),
   localModels: () =>
     invoke("studio_request", { request: { operation: "local_models" } }),
   modelCatalogue: (query, fits) =>

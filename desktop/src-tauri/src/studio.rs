@@ -89,6 +89,13 @@ pub struct TaskInput {
 pub enum Operation {
     Inventory,
     LocalModels,
+    OllamaStatus,
+    OllamaControl {
+        action: OllamaAction,
+    },
+    DeleteModel {
+        name: String,
+    },
     Preferences,
     SavePreferences {
         changes: Value,
@@ -119,6 +126,14 @@ pub enum Operation {
     Cancel {
         id: String,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OllamaAction {
+    Install,
+    Cancel,
+    Start,
 }
 
 #[derive(Deserialize)]
@@ -238,7 +253,15 @@ pub async fn studio_request(
 ) -> Result<Value, String> {
     let (port, token) = session.connection(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let client = client(Duration::from_secs(5))?;
+        let timeout = if matches!(
+            &request,
+            Operation::OllamaControl { .. } | Operation::DeleteModel { .. }
+        ) {
+            65
+        } else {
+            8
+        };
+        let client = client(Duration::from_secs(timeout))?;
         let base = format!("http://127.0.0.1:{port}");
         match request {
             Operation::Inventory => {
@@ -284,6 +307,31 @@ pub async fn studio_request(
                     serde_json::json!({ "value": value }),
                 )
             }
+            Operation::OllamaStatus => read_json(
+                client
+                    .get(format!("{base}/api/v1/runtime/ollama"))
+                    .bearer_auth(&token)
+                    .send(),
+            ),
+            Operation::OllamaControl { action } => {
+                let endpoint = match action {
+                    OllamaAction::Install => "install",
+                    OllamaAction::Cancel => "cancel",
+                    OllamaAction::Start => "start",
+                };
+                read_json(
+                    client
+                        .post(format!("{base}/api/v1/runtime/ollama/{endpoint}"))
+                        .bearer_auth(&token)
+                        .send(),
+                )
+            }
+            Operation::DeleteModel { name } => send_json(
+                client
+                    .post(format!("{base}/api/v1/runtime/ollama/delete"))
+                    .bearer_auth(&token),
+                serde_json::json!({ "name": name }),
+            ),
             Operation::LocalModels => read_json(
                 client
                     .get(format!("{base}/api/v1/models/local"))
