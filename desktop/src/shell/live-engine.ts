@@ -10,11 +10,30 @@ import type {
 
 export type TaskInput = Pick<Task, "text" | "pipeline" | "workspace">;
 export type Inventory = { agents: Agent[]; swarms: Swarm[] };
+export type TransferAction = "pull" | "pause" | "resume" | "cancel";
+export type LocalCatalogueItem = {
+  name: string;
+  title: string;
+  summary: string;
+  quant: string;
+  size_bytes: number;
+  ram_bytes: number;
+  vram_bytes: number;
+  disk_ok: boolean;
+  ram_ok: boolean;
+  vram_ok: boolean;
+  message: string;
+};
 type TaskOperation = { operation: "start" | "cancel"; id: string };
 
 export interface LiveEngine {
   inventory(): Promise<Inventory>;
   localModels(): Promise<LocalModelStatus[]>;
+  modelCatalogue(query: string, fits: boolean): Promise<LocalCatalogueItem[]>;
+  transferModel(
+    name: string,
+    action: TransferAction,
+  ): Promise<LocalModelStatus>;
   create(input: TaskInput): Promise<Task>;
   start(id: string): Promise<unknown>;
   cancel(id: string): Promise<unknown>;
@@ -30,6 +49,14 @@ export const tauriEngine: LiveEngine = {
     invoke("studio_request", { request: { operation: "inventory" } }),
   localModels: () =>
     invoke("studio_request", { request: { operation: "local_models" } }),
+  modelCatalogue: (query, fits) =>
+    invoke("studio_request", {
+      request: { operation: "model_catalogue", query, fits },
+    }),
+  transferModel: (name, action) =>
+    invoke("studio_request", {
+      request: { operation: "model_transfer", name, action },
+    }),
   create: (input) =>
     invoke("studio_request", { request: { operation: "create", input } }),
   start: (id) => taskOperation("start", id),

@@ -35,72 +35,98 @@ class DownloadManager:
 
     def start(self, name: str) -> LocalModelStatus:
         with self._lock:
-            slot = self._slots.get(name)
-            if slot and slot.thread and slot.thread.is_alive():
-                return slot.status
-            slot = _Slot(
-                pause=threading.Event(),
-                cancel=threading.Event(),
-                status=LocalModelStatus(name=name, state="downloading", progress=0, message=""),
-            )
-            self._slots[name] = slot
+            return self._start_locked(name)
 
-            def worker() -> None:
-                def cancel() -> bool:
-                    return slot.pause.is_set() or slot.cancel.is_set()
-
-                def on_progress(text: str, done: int, total: int) -> None:
-                    progress = (done / total) if total else None
-                    self._write(
-                        name,
-                        state="downloading",
-                        progress=progress,
-                        completed=done,
-                        total=total or None,
-                        message=text,
-                    )
-
-                try:
-                    self._pull(name, on_progress, cancel)
-                except LocalRuntimeError as exc:
-                    if slot.cancel.is_set():
-                        self._write(name, state="missing", message=t("ollama.model_cancelled"))
-                    elif slot.pause.is_set():
-                        self._write(name, state="paused", message=t("api.paused"))
-                    else:
-                        self._write(name, state="error", message=exc.message)
-                    return
-                self._write(name, state="installed", progress=1, message="")
-
-            slot.thread = threading.Thread(target=worker, name=f"pull-{name}", daemon=True)
-            slot.thread.start()
+    def _start_locked(self, name: str) -> LocalModelStatus:
+        slot = self._slots.get(name)
+        if slot and slot.thread is not None:
             return slot.status
+        slot = _Slot(
+            pause=threading.Event(),
+            cancel=threading.Event(),
+            status=LocalModelStatus(name=name, state="downloading", progress=0, message=""),
+        )
+        self._slots[name] = slot
+
+        def worker() -> None:
+            def cancel() -> bool:
+                return slot.pause.is_set() or slot.cancel.is_set()
+
+            def on_progress(text: str, done: int, total: int) -> None:
+                progress = (done / total) if total else None
+                self._write(
+                    name,
+                    state="downloading",
+                    progress=progress,
+                    completed=done,
+                    total=total or None,
+                    message=text,
+                )
+
+            try:
+                self._pull(name, on_progress, cancel)
+            except LocalRuntimeError as exc:
+                self._finish(name, exc.message)
+            except Exception:
+                self._finish(name, t("ollama.download_failed"))
+                raise
+            else:
+                self._finish(name)
+
+        slot.thread = threading.Thread(target=worker, name=f"pull-{name}", daemon=True)
+        slot.thread.start()
+        return slot.status
 
     def pause(self, name: str) -> LocalModelStatus | None:
         with self._lock:
             slot = self._slots.get(name)
             if slot is None:
                 return None
-            slot.pause.set()
-        return self.status(name)
+            if slot.thread is not None and not slot.cancel.is_set():
+                slot.pause.set()
+            return slot.status
 
     def resume(self, name: str) -> LocalModelStatus | None:
         with self._lock:
             slot = self._slots.get(name)
             if slot is None:
                 return None
-            slot.pause.clear()
-            slot.cancel.clear()
-        return self.start(name)
+            if slot.status.state != "paused":
+                return slot.status
+            return self._start_locked(name)
 
     def cancel(self, name: str) -> LocalModelStatus | None:
         with self._lock:
             slot = self._slots.get(name)
             if slot is None:
                 return None
-            slot.cancel.set()
-            slot.pause.clear()
-        return self.status(name)
+            if slot.status.state == "paused":
+                slot.status = self._cancelled(name)
+            elif slot.thread is not None:
+                slot.cancel.set()
+                slot.pause.clear()
+            return slot.status
+
+    @staticmethod
+    def _cancelled(name: str) -> LocalModelStatus:
+        return LocalModelStatus(name=name, state="missing", message=t("ollama.model_cancelled"))
+
+    def _finish(self, name: str, failure: str | None = None) -> None:
+        with self._lock:
+            slot = self._slots[name]
+            if failure is None:
+                slot.status = slot.status.model_copy(
+                    update={"state": "installed", "progress": 1, "message": ""}
+                )
+            elif slot.cancel.is_set():
+                slot.status = self._cancelled(name)
+            elif slot.pause.is_set():
+                slot.status = slot.status.model_copy(
+                    update={"state": "paused", "message": t("api.paused")}
+                )
+            else:
+                slot.status = slot.status.model_copy(update={"state": "error", "message": failure})
+            slot.thread = None
 
     def _write(self, name: str, **fields) -> None:
         with self._lock:

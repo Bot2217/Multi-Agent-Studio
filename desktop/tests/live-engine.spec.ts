@@ -63,3 +63,40 @@ test("live sections show the engine inventory and model status", async ({
   await page.getByRole("button", { name: "Refresh list" }).click();
   await expect(page.getByText("fixture:3b")).toBeVisible();
 });
+
+test("live catalogue checks hardware fit and controls engine transfers", async ({
+  page,
+}) => {
+  await page.goto(
+    "/iframe.html?id=ulei-engine--replay&globals=locale:en;mode:dark",
+  );
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: "Local models", exact: true })
+    .click();
+  const catalogue = page.getByRole("combobox", { name: "Model" });
+  await catalogue.selectOption("team/model:32b");
+  await expect(
+    page.getByText("Fixture disk space is insufficient."),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Download anyway" }),
+  ).toBeDisabled();
+  await page
+    .getByRole("checkbox", { name: "Only models that fit this computer" })
+    .check();
+  await expect(catalogue.locator("option")).toHaveCount(1);
+  await page.getByRole("button", { name: "Download", exact: true }).click();
+  await expect(
+    page.getByRole("progressbar", { name: "team/model:7b" }),
+  ).toHaveAttribute("value", "0.25");
+  await page.getByRole("button", { name: "Pause", exact: true }).click();
+  await expect(page.getByText("Paused", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Resume", exact: true }).click();
+  await expect(page.getByText("Downloading", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Pause", exact: true }).click();
+  await expect(page.getByText("Paused", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByText("Not downloaded", { exact: true })).toBeVisible();
+  await expect(page.getByRole("progressbar")).toHaveCount(0);
+});

@@ -19,12 +19,75 @@ function simulatedEngine(scenario: string): LiveEngine {
   let failFirstStream = scenario === "replay";
   let finishCancelled: (() => void) | undefined;
   let stopped = false;
+  const items = [
+    {
+      name: "team/model:7b",
+      title: "Fixture Model",
+      summary: "",
+      quant: "Q4",
+      size_bytes: 4 * 1024 ** 3,
+      ram_bytes: 8 * 1024 ** 3,
+      vram_bytes: 0,
+      disk_ok: true,
+      ram_ok: true,
+      vram_ok: true,
+      message: "",
+    },
+    {
+      name: "team/model:32b",
+      title: "Large Fixture",
+      summary: "",
+      quant: "Q4",
+      size_bytes: 16 * 1024 ** 3,
+      ram_bytes: 32 * 1024 ** 3,
+      vram_bytes: 0,
+      disk_ok: false,
+      ram_ok: false,
+      vram_ok: true,
+      message: "Fixture disk space is insufficient.",
+    },
+  ];
+  let model:
+    | import("../src/contract/ulei-contract-v1").LocalModelStatus
+    | null = null;
+  let nextState: "paused" | "missing" | null = null;
   return {
     async inventory() {
       return inventory;
     },
     async localModels() {
-      return [{ name: "fixture:3b", state: "running" }];
+      if (nextState && model) {
+        model = { ...model, state: nextState };
+        nextState = null;
+      }
+      return [
+        { name: "fixture:3b", state: "running" },
+        ...(model ? [model] : []),
+      ];
+    },
+    async modelCatalogue(query, fits) {
+      return items.filter(
+        (item) => item.name.includes(query) && (!fits || item.disk_ok),
+      );
+    },
+    async transferModel(name, action) {
+      if (action === "pull" || action === "resume") {
+        model = {
+          name,
+          state: "downloading",
+          progress: 0.25,
+          completed: 1024 ** 3,
+          total: 4 * 1024 ** 3,
+        };
+      } else if (action === "pause") {
+        nextState = "paused";
+      } else if (model?.state === "paused") {
+        model = { name, state: "missing" };
+      } else {
+        nextState = "missing";
+      }
+      if (!model) throw Error("model_not_downloading");
+      return model;
     },
     async create(input: TaskInput) {
       stopped = false;
