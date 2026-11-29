@@ -5,6 +5,9 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
+    "allow-studio-config",
+    "allow-studio-request",
+    "allow-studio-events",
     "dialog:default",
     "process:default",
     "updater:default",

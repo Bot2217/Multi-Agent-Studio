@@ -33,7 +33,7 @@ const runtimeLabels = {
   unsupported: "runtimeUnsupported",
 } as const;
 
-const modelLabels = {
+export const modelLabels = {
   missing: "modelMissing",
   downloading: "modelDownloading",
   paused: "modelPaused",
