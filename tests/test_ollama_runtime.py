@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.error import URLError
 
 import pytest
+import zstandard
 
 from core.local_runtime import (
     LibraryModel,
@@ -21,6 +22,7 @@ from core.local_runtime import (
 )
 from core.ollama_runtime import (
     OllamaRuntime,
+    _extract,
     asset_name,
     gpu_available,
     open_runtime,
@@ -181,7 +183,8 @@ def test_library_fetch_falls_back_to_cache_and_bundle(tmp_path):
 
 def test_asset_names():
     assert asset_name("win32", "AMD64") == "ollama-windows-amd64.zip"
-    assert asset_name("linux", "x86_64") == "ollama-linux-amd64.tgz"
+    assert asset_name("linux", "x86_64") == "ollama-linux-amd64.tar.zst"
+    assert asset_name("linux", "arm64") == "ollama-linux-arm64.tar.zst"
     assert asset_name("darwin", "arm64") == "ollama-darwin.tgz"
     with pytest.raises(Exception):
         asset_name("haiku", "m68k")
@@ -294,13 +297,17 @@ def test_installs_archive_without_touching_a_system_binary(tmp_path):
         with zipfile.ZipFile(buffer, "w") as archive:
             archive.writestr("ollama.exe", "binary")
     else:
-        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        mode = "w" if name.endswith(".zst") else "w:gz"
+        with tarfile.open(fileobj=buffer, mode=mode) as archive:
             payload = b"binary"
             info = tarfile.TarInfo("ollama")
             info.size = len(payload)
             info.mode = 0o755
             archive.addfile(info, io.BytesIO(payload))
-    http.archive = buffer.getvalue()
+    payload = buffer.getvalue()
+    http.archive = (
+        zstandard.ZstdCompressor().compress(payload) if name.endswith(".zst") else payload
+    )
     runtime = OllamaRuntime(home=tmp_path, http=http, gpu=lambda: True)
     runtime.install(lambda *_args: None, lambda: False)
     marker = (tmp_path / ".ulei-managed").read_text(encoding="utf-8")
@@ -332,3 +339,19 @@ def test_other_runtime_is_rejected():
     with pytest.raises(Exception) as caught:
         open_runtime("lmstudio")
     assert caught.value.code == "unsupported"
+
+
+def test_zstandard_archive_keeps_extraction_inside_destination(tmp_path):
+    archive = io.BytesIO()
+    member = tarfile.TarInfo("../outside")
+    with tarfile.open(fileobj=archive, mode="w") as tar:
+        tar.addfile(member)
+    compressed = tmp_path / "ollama-linux-arm64.tar.zst"
+    compressed.write_bytes(zstandard.ZstdCompressor().compress(archive.getvalue()))
+    with pytest.raises(tarfile.OutsideDestinationError):
+        _extract(compressed, tmp_path / "runtime")
+    assert not (tmp_path / "outside").exists()
+
+
+def test_available_memory_reports_physical_memory():
+    assert OllamaRuntime().ram_free() > 0

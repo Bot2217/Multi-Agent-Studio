@@ -109,13 +109,19 @@ def engine_runner(
     config: dict | None = None,
     prepare_local=None,
     mcp_clients=None,
+    max_steps: int = 30,
+    shell_timeout: int = 120,
+    ollama_base: str | None = None,
+    backup_dir: str | None = None,
 ) -> None:
     """HTTP path. Independent roles in one wave run at the same time."""
     hive = Orchestrator(
         workspace=task.workspace,
-        backup_dir=task.workspace,
+        backup_dir=backup_dir or task.workspace,
         api_keys=api_keys or {},
         config=config,
+        max_steps=max_steps,
+        shell_timeout=shell_timeout,
         pipeline_name=task.pipeline,
         log_fn=lambda _text: None,
         should_stop=cancel.is_set,
@@ -155,10 +161,12 @@ def engine_runner(
         extra_tools = _mcp_tools(raw, mcp_clients)
         runtime = AgentRuntime(
             workspace=task.workspace,
-            backup_dir=task.workspace,
+            backup_dir=backup_dir or task.workspace,
             model=model_id,
             api_key=api_key,
-            base_url=api_base_for(model_id, hive.catalog.get(model_key) or {}),
+            base_url=ollama_base
+            if ollama_base and provider_of(model_id) == "ollama"
+            else api_base_for(model_id, hive.catalog.get(model_key) or {}),
             temperature=float(raw.get("temperature", 0.2)),
             max_steps=hive.max_steps,
             shell_timeout=hive.shell_timeout,
@@ -200,8 +208,9 @@ def _mcp_tools(raw: dict, clients) -> dict:
 
     tools = {}
     for name in raw.get("mcp") or []:
-        client = clients[str(name)]
-        tools.update(tool_callables(str(name), client))
+        client = clients.get(str(name))
+        if client is not None:
+            tools.update(tool_callables(str(name), client))
     return tools
 
 

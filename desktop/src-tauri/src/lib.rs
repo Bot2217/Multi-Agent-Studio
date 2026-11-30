@@ -1,3 +1,7 @@
+mod project_files;
+mod studio;
+mod studio_updates;
+
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -204,12 +208,13 @@ fn fill_tr(key: &str, pairs: &[(&str, &str)]) -> String {
     text
 }
 
-/// Streamlit health, then the engine health. Poll often, and stop as soon as
-/// the sidecar process has exited instead of leaving the splash up.
-fn wait_until_ready(port: u16, api_port: u16) -> (bool, bool) {
+/// Stop polling when the preferred UI can start or the sidecar exits.
+fn wait_until_ready(port: u16, api_port: u16, experimental: bool) -> (bool, bool) {
     let page = format!("http://127.0.0.1:{port}/_stcore/health");
     let engine = format!("http://127.0.0.1:{api_port}/api/v1/health");
     let Ok(client) = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(2))
         .build()
     else {
@@ -231,8 +236,8 @@ fn wait_until_ready(port: u16, api_port: u16) -> (bool, bool) {
         if !engine_ok && probe_engine(&client, &engine) {
             engine_ok = true;
         }
-        if page_ok && engine_ok {
-            return (true, true);
+        if engine_ok && (page_ok || experimental) {
+            return (page_ok, true);
         }
         if page_ok && page_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(8)) {
             return (true, engine_ok);
@@ -437,6 +442,7 @@ fn offer_update(app: &tauri::AppHandle) {
 }
 
 fn boot(app: tauri::AppHandle) {
+    let studio = app.state::<studio::StudioSession>();
     loop {
         if let Some(window) = app.get_webview_window("main") {
             set_status(&window, &tr("desktop.starting"));
@@ -454,8 +460,8 @@ fn boot(app: tauri::AppHandle) {
             }
         };
         store_child(&app, child);
-        let (page_ok, engine_ok) = wait_until_ready(port, api_port);
-        if !page_ok {
+        let (page_ok, engine_ok) = wait_until_ready(port, api_port, studio.enabled());
+        if !(page_ok || studio.enabled() && engine_ok) {
             if !ask_retry(&app) {
                 break;
             }
@@ -468,13 +474,17 @@ fn boot(app: tauri::AppHandle) {
                 set_status(&window, &tr("desktop.engine_down"));
             }
         }
-        if let Some(window) = app.get_webview_window("main") {
+        if studio.enabled() {
+            studio.set_port(api_port);
+        } else if let Some(window) = app.get_webview_window("main") {
             let url = format!("http://127.0.0.1:{port}/");
             if let Ok(parsed) = url.parse() {
                 let _ = window.navigate(parsed);
             }
         }
-        offer_update(&app);
+        if !studio.enabled() {
+            offer_update(&app);
+        }
         break;
     }
 }
@@ -634,6 +644,13 @@ pub fn run() {
         }));
     }
     builder
+        .manage(studio::StudioSession::new())
+        .manage(project_files::ProjectFiles::default())
+        .invoke_handler(tauri::generate_handler![
+            studio::studio_config, studio::studio_request, studio::studio_events,
+            studio_updates::studio_check_update, studio_updates::studio_install_update,
+            project_files::studio_pick_project, project_files::studio_list_project, project_files::studio_read_project
+        ])
         .setup(|app| {
             let handle = app.handle().clone();
             std::thread::spawn(move || boot(handle));

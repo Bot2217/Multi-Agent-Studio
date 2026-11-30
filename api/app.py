@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -13,11 +14,16 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from api.bus import EventBus
+from api.connections import configured_servers, connections_router
 from api.hive import TaskBook, list_agents, list_swarms, load_hive_config
+from api.local_models import RuntimeController, local_runtime_router
+from api.preferences import preferences_router, read_preferences, role_config
 from api.runner import engine_runner
 from api.trust import LocalTrust
 from contracts.v1 import CONTRACT_VERSION, DoneEvent, ErrorEvent, LocalModelStatus, Task
-from core.ui_helpers import load_keys_from_env
+from core.paths import data_root
+from core.ui_helpers import load_keys_from_env, load_user_settings
+from tools.power import PowerManager
 
 ModelSource = Callable[[], list[LocalModelStatus]]
 
@@ -47,12 +53,14 @@ class Engine:
         cfg: dict,
         runner: Callable | None = None,
         models: ModelSource | None = None,
+        runtime: RuntimeController | None = None,
     ):
         self.cfg = cfg
         self.book = TaskBook(cfg)
         self.bus = EventBus()
-        self.runner = runner or _default_runner
+        self.runner = runner or self._run_with_preferences
         self.models = models or (lambda: [])
+        self.runtime = runtime
         self._runs: dict[str, RunHandle] = {}
         self._lock = threading.Lock()
 
@@ -87,16 +95,50 @@ class Engine:
                 raise HTTPException(status_code=409, detail="not_running")
             handle.cancel.set()
 
+    def _run_with_preferences(self, task, publish, cancel, timeout_s) -> None:
+        from contextlib import ExitStack
 
-def _default_runner(task, publish, cancel, timeout_s) -> None:
-    engine_runner(
-        task,
-        publish,
-        cancel,
-        timeout_s,
-        api_keys=load_keys_from_env(),
-        config=None,
-    )
+        from core.mcp_client import open_client
+
+        settings = load_user_settings()
+        preferences = read_preferences(settings)
+        power = PowerManager()
+        if preferences.keep_awake:
+            power.start("display" if preferences.keep_display else "system")
+        try:
+            with ExitStack() as stack:
+                config = role_config(self.cfg, settings)
+                selected = next(
+                    (swarm.steps for swarm in list_swarms(config) if swarm.id == task.pipeline), []
+                )
+                role_settings = config.get("agents") or {}
+                servers = configured_servers(settings)
+                used = {
+                    name
+                    for role in selected
+                    for name in (role_settings.get(role, {}).get("mcp") or [])
+                }
+                clients = {}
+                for name in sorted(used & servers.keys()):
+                    client = open_client(servers[name])
+                    stack.callback(client.close)
+                    clients[name] = client
+                engine_runner(
+                    task,
+                    publish,
+                    cancel,
+                    timeout_s,
+                    api_keys=load_keys_from_env(),
+                    config=config,
+                    backup_dir=str(data_root() / "backups"),
+                    mcp_clients=clients,
+                    max_steps=preferences.max_steps,
+                    shell_timeout=preferences.shell_timeout,
+                    prepare_local=self.runtime.ensure_running if self.runtime else None,
+                    ollama_base=self.runtime.runtime.base_url if self.runtime else None,
+                )
+        finally:
+            power.stop()
 
 
 def create_app(
@@ -107,16 +149,20 @@ def create_app(
     downloads=None,
     search=None,
     token: str | None = None,
+    runtime: RuntimeController | None = None,
 ) -> FastAPI:
     cfg = config if config is not None else load_hive_config(config_path)
-    engine = Engine(cfg, runner=runner, models=models)
+    runtime = runtime or RuntimeController()
+    engine = Engine(cfg, runner=runner, models=models or runtime.installed, runtime=runtime)
     if downloads is None:
         from core.downloads import DownloadManager
-        from core.ollama_runtime import OllamaRuntime
 
-        downloads = DownloadManager(OllamaRuntime().pull)
+        downloads = DownloadManager(runtime.pull)
     if search is None:
-        search = _default_search
+
+        def search(**kwargs):
+            return _runtime_search(runtime.runtime, **kwargs)
+
     app = FastAPI(title="Улей", version=CONTRACT_VERSION)
     if token:
         app.add_middleware(
@@ -134,6 +180,10 @@ def create_app(
             allow_headers=["*"],
         )
     app.state.engine = engine
+    if token:
+        app.include_router(preferences_router(cfg))
+        app.include_router(connections_router())
+        app.include_router(local_runtime_router(runtime, downloads))
 
     @app.get("/api/v1/health")
     def health() -> dict:
@@ -141,11 +191,11 @@ def create_app(
 
     @app.get("/api/v1/agents")
     def agents():
-        return [item.model_dump() for item in list_agents(engine.cfg)]
+        return [item.model_dump() for item in list_agents(role_config(engine.cfg))]
 
     @app.get("/api/v1/agents/{agent_id}")
     def agent(agent_id: str):
-        for item in list_agents(engine.cfg):
+        for item in list_agents(role_config(engine.cfg)):
             if item.id == agent_id:
                 return item.model_dump()
         raise HTTPException(status_code=404, detail="agent_not_found")
@@ -165,10 +215,24 @@ def create_app(
     def tasks():
         return [item.model_dump() for item in engine.book.tasks.values()]
 
+    def validated_workspace(raw: str) -> str:
+        try:
+            target = Path(raw.strip()).expanduser()
+            if not raw.strip() or not target.is_absolute():
+                raise ValueError
+            target = target.resolve()
+            ancestor = next((path for path in (target, *target.parents) if path.exists()), None)
+            if ancestor is None or not ancestor.is_dir() or not os.access(ancestor, os.W_OK):
+                raise ValueError
+        except (ValueError, OSError, RuntimeError):
+            raise HTTPException(422, "invalid_workspace") from None
+        return str(target)
+
     @app.post("/api/v1/tasks", status_code=201)
     def create_task(body: TaskBody):
+        workspace = validated_workspace(body.workspace) if token else body.workspace
         try:
-            task = engine.book.create(body.text, body.pipeline, body.workspace)
+            task = engine.book.create(body.text, body.pipeline, workspace)
         except KeyError:
             raise HTTPException(status_code=400, detail="unknown_pipeline") from None
         return task.model_dump()
@@ -250,7 +314,8 @@ def create_app(
 
     @app.post("/api/v1/models/local/{name:path}/pull", status_code=202)
     def pull_model(name: str):
-        return downloads.start(name).model_dump()
+        with runtime.model_mutation:
+            return downloads.start(name).model_dump()
 
     @app.post("/api/v1/models/local/{name:path}/pause", status_code=202)
     def pause_model(name: str):
@@ -276,12 +341,10 @@ def create_app(
     return app
 
 
-def _default_search(**kwargs):
+def _runtime_search(runtime, **kwargs):
     from core.catalog_search import Hardware, search_models
     from core.local_runtime import load_bundled_library
-    from core.ollama_runtime import OllamaRuntime
 
-    runtime = OllamaRuntime()
     hardware = Hardware(runtime.disk_free(), runtime.ram_free(), None)
     return search_models(load_bundled_library(), hardware, **kwargs)
 

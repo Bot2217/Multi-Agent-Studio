@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -13,9 +15,15 @@ ENV_PATH = _DATA / ".env"
 SETTINGS_PATH = _DATA / "user_settings.json"
 
 KEY_NAMES = list(dict.fromkeys(KEY_ENV.values()))
+_WRITE_LOCK = threading.RLock()
 
 
 def load_keys_from_env():
+    with _WRITE_LOCK:
+        return _load_keys_from_env()
+
+
+def _load_keys_from_env():
     from dotenv import load_dotenv
 
     from core.secrets import active_store, enable_system_keyring
@@ -59,12 +67,59 @@ def _read_env() -> dict[str, str]:
 
 
 def _write_env(existing: dict[str, str]) -> None:
-    ENV_PATH.parent.mkdir(parents=True, exist_ok=True)
     body = "\n".join(f"{key}={value}" for key, value in existing.items())
-    ENV_PATH.write_text((body + "\n") if body else "", encoding="utf-8")
+    _atomic_text(ENV_PATH, (body + "\n") if body else "")
+
+
+def _atomic_text(path: Path, body: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=path.parent, delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+            stream.write(body)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def update_provider_key(name: str, value: str) -> None:
+    from core.secrets import active_store, enable_system_keyring
+
+    if name not in KEY_NAMES:
+        raise ValueError("unknown provider")
+    with _WRITE_LOCK:
+        enable_system_keyring()
+        store = active_store()
+        existing = _read_env()
+        if store is not None:
+            if value:
+                store.set(name, value)
+            else:
+                store.delete(name)
+                if store.get(name):
+                    raise OSError("keychain deletion failed")
+            existing.pop(name, None)
+        elif value:
+            existing[name] = value
+        else:
+            existing.pop(name, None)
+        _write_env(existing)
+        if value:
+            os.environ[name] = value
+        else:
+            os.environ.pop(name, None)
 
 
 def save_keys_to_env(keys, extra=None):
+    with _WRITE_LOCK:
+        return _save_keys_to_env(keys, extra)
+
+
+def _save_keys_to_env(keys, extra=None):
     from core.secrets import active_store
 
     existing = _read_env()
@@ -95,7 +150,8 @@ def save_keys_to_env(keys, extra=None):
 def load_user_settings():
     if SETTINGS_PATH.exists():
         try:
-            return json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            value = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            return value if isinstance(value, dict) else {}
         except Exception:
             return {}
     return {}
@@ -104,7 +160,16 @@ def load_user_settings():
 def save_user_settings(data):
     data = dict(data)
     data["updated_at"] = datetime.now().isoformat(timespec="seconds")
-    SETTINGS_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    with _WRITE_LOCK:
+        _atomic_text(SETTINGS_PATH, json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def update_user_settings(update):
+    with _WRITE_LOCK:
+        settings = load_user_settings()
+        result = update(settings)
+        save_user_settings(settings)
+        return result
 
 
 def preset_paths(default_ws):
