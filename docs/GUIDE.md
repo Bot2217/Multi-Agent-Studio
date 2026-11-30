@@ -31,9 +31,11 @@
 
 | Система | Файл |
 | --- | --- |
-| Windows | `Ulei_0.1.3_x64-setup.exe` и MSI |
-| macOS | `Ulei_0.1.3_aarch64.dmg` и архив обновления `.app.tar.gz` |
-| Linux | `Ulei_0.1.3_amd64.AppImage` и `.deb` |
+| Windows | `Ulei_0.2.0_x64-setup.exe` и MSI |
+| macOS | `Ulei_0.2.0_aarch64.dmg` и архив обновления `.app.tar.gz` |
+| Linux | `Ulei_0.2.0_amd64.AppImage` и `.deb` |
+
+С версии 0.2.0 установленная программа открывает новое окно. Старое окно Streamlit — аварийный откат: задайте `ULEI_EXPERIMENTAL_STUDIO=0` и запустите «Улей» снова. Без переменной и со значением `1` открывается новое окно.
 
 Подпись кода не покупалась: macOS подписан ad-hoc (`codesign -`), без аккаунта Apple Developer. Windows SmartScreen пишет «неизвестный издатель»: «Подробнее», затем «Выполнить в любом случае». macOS может написать «Приложение «Улей.app» повреждено»: `xattr -cr "/Applications/Улей.app"` или правый клик → «Открыть».
 
@@ -69,11 +71,11 @@ npx tauri signer generate -w ~/.tauri/ulei.key
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | пароль, который спросили при `signer generate`. Если пароль пустой, секрет всё равно создайте пустым |
 | `TAURI_SIGNING_PUBLIC_KEY` | одна строка публичного ключа из вывода команды |
 
-Первый релиз: в `main` после слияния
+Релиз: в `main` после слияния
 
 ```bash
-git tag v0.1.3
-git push origin v0.1.3
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 Workflow `release.yml` собирает три системы и кладёт черновик Release. Публичный ключ записан в `desktop/src-tauri/tauri.conf.json`. На теге workflow ещё раз подставляет секрет `TAURI_SIGNING_PUBLIC_KEY`, включает `createUpdaterArtifacts` и загружает `latest.json` вместе с подписями. Имена вложений задаёт шаблон `Ulei_[version]_[arch][setup][ext]`. Без секретов `TAURI_SIGNING_*` тег не собирается. Локальная сборка без приватного ключа по-прежнему делает установщики, но без подписи обновления.

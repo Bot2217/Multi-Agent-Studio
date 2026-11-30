@@ -13,13 +13,15 @@ pub struct StudioSession {
     port: AtomicU16,
 }
 
+/// The new window is the default. `ULEI_EXPERIMENTAL_STUDIO=0` keeps Streamlit.
+pub(crate) fn new_window_enabled(value: Option<&str>) -> bool {
+    !matches!(value.map(str::trim), Some("0"))
+}
+
 impl StudioSession {
     pub fn new() -> Self {
         Self {
-            enabled: matches!(
-                std::env::var("ULEI_EXPERIMENTAL_STUDIO").as_deref(),
-                Ok("1")
-            ),
+            enabled: new_window_enabled(std::env::var("ULEI_EXPERIMENTAL_STUDIO").ok().as_deref()),
             port: AtomicU16::new(0),
         }
     }
@@ -492,6 +494,17 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpListener;
+
+    #[test]
+    fn new_window_opens_unless_the_rollback_is_set() {
+        assert!(new_window_enabled(None));
+        assert!(new_window_enabled(Some("")));
+        assert!(new_window_enabled(Some("1")));
+        assert!(new_window_enabled(Some("true")));
+        assert!(!new_window_enabled(Some("0")));
+        assert!(!new_window_enabled(Some(" 0")));
+        assert!(!new_window_enabled(Some("0\n")));
+    }
 
     #[test]
     fn task_routes_reject_path_fragments() {
