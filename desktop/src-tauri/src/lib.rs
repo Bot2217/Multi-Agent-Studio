@@ -209,7 +209,7 @@ fn fill_tr(key: &str, pairs: &[(&str, &str)]) -> String {
 }
 
 /// Stop polling when the preferred UI can start or the sidecar exits.
-fn wait_until_ready(port: u16, api_port: u16, experimental: bool) -> (bool, bool) {
+fn wait_until_ready(port: u16, api_port: u16, studio: bool) -> (bool, bool) {
     let page = format!("http://127.0.0.1:{port}/_stcore/health");
     let engine = format!("http://127.0.0.1:{api_port}/api/v1/health");
     let Ok(client) = reqwest::blocking::Client::builder()
@@ -236,7 +236,7 @@ fn wait_until_ready(port: u16, api_port: u16, experimental: bool) -> (bool, bool
         if !engine_ok && probe_engine(&client, &engine) {
             engine_ok = true;
         }
-        if engine_ok && (page_ok || experimental) {
+        if engine_ok && (page_ok || studio) {
             return (page_ok, true);
         }
         if page_ok && page_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(8)) {
