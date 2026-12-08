@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import atexit
+import hashlib
+import hmac
 import json
 import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -17,7 +20,7 @@ from collections import deque
 from pathlib import Path
 from typing import Callable, Mapping
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener, urlopen
 
 import psutil
 import zstandard
@@ -33,6 +36,13 @@ from core.local_runtime import (
 )
 
 DOWNLOAD_ROOT = "https://github.com/ollama/ollama/releases/latest/download/"
+CHECKSUM_NAME = "sha256sum.txt"
+_MAX_CHECKSUM_BYTES = 1024 * 1024
+# Tag plus asset on github.com. The CDN redirect that follows is not a release URL.
+_RELEASE_ASSET = re.compile(
+    r"^https://github\.com/ollama/ollama/releases/download/"
+    r"(?P<tag>[A-Za-z0-9][A-Za-z0-9._+-]{0,79})/(?P<name>[^/]+)$"
+)
 ASSETS = {
     ("win32", "amd64"): "ollama-windows-amd64.zip",
     ("win32", "arm64"): "ollama-windows-arm64.zip",
@@ -296,12 +306,21 @@ class UrllibClient:
         dest: Path,
         on_progress: Callable[[str, int, int], None],
         cancel: Callable[[], bool],
-    ) -> None:
+    ) -> str:
+        """Save ``url`` to ``dest``.
+
+        Returns the GitHub release asset URL the bytes came from
+        (``/releases/download/<tag>/<file>``) when the redirect chain shows it,
+        otherwise ``url`` itself.
+        """
         dest.parent.mkdir(parents=True, exist_ok=True)
         partial = dest.with_suffix(dest.suffix + ".part")
         try:
             request = Request(url, headers={"User-Agent": "ulei"})
-            with urlopen(request, timeout=60, context=https_context()) as response:
+            trail = _RedirectTrail()
+            opener = build_opener(HTTPSHandler(context=https_context()), trail)
+            with opener.open(request, timeout=60) as response:
+                pinned = pinned_asset_url(trail.urls, url)
                 total = int(response.headers.get("Content-Length") or 0)
                 done = 0
                 with partial.open("wb") as handle:
@@ -317,12 +336,18 @@ class UrllibClient:
                         done += len(chunk)
                         on_progress(t("ollama.downloading_app"), done, total)
             partial.replace(dest)
+            return pinned
         except LocalRuntimeError:
             partial.unlink(missing_ok=True)
             raise
         except (OSError, URLError, HTTPError) as exc:
             partial.unlink(missing_ok=True)
             raise LocalRuntimeError("download_failed") from exc
+
+    def read_bytes(self, url: str, timeout: float = 60) -> bytes:
+        request = Request(url, headers={"User-Agent": "ulei"})
+        with urlopen(request, timeout=timeout, context=https_context()) as response:
+            return response.read(_MAX_CHECKSUM_BYTES + 1)
 
     def _read(self, method: str, url: str, body: dict | None, timeout: float) -> tuple[int, bytes]:
         try:
@@ -430,10 +455,18 @@ class OllamaRuntime:
         name = asset_name()
         archive = self.home / name
         url = DOWNLOAD_ROOT + name
-        self.http.download(url, archive, on_progress, cancel)
-        on_progress(t("ollama.unpacking"), 0, 0)
+        pinned = self.http.download(url, archive, on_progress, cancel) or url
         try:
+            if cancel():
+                raise LocalRuntimeError("download_failed", t("ollama.download_cancelled"))
+            on_progress(t("ollama.checking_hash"), 0, 0)
+            self._verify_download(archive, name, pinned)
+            if cancel():
+                raise LocalRuntimeError("download_failed", t("ollama.download_cancelled"))
+            on_progress(t("ollama.unpacking"), 0, 0)
             _extract(archive, self.home)
+        except LocalRuntimeError:
+            raise
         except (OSError, tarfile.TarError, zipfile.BadZipFile, zstandard.ZstdError) as exc:
             raise LocalRuntimeError("download_failed", t("ollama.archive_bad")) from exc
         finally:
@@ -580,6 +613,22 @@ class OllamaRuntime:
         if status >= 400:
             raise LocalRuntimeError("download_failed", t("ollama.warmup_failed"))
 
+    def _verify_download(self, archive: Path, name: str, asset_url: str) -> None:
+        try:
+            url = checksum_url(asset_url)
+            payload = self.http.read_bytes(url)
+        except LocalRuntimeError:
+            raise
+        except (OSError, URLError) as exc:
+            raise LocalRuntimeError("download_failed", t("ollama.hash_unavailable")) from exc
+        if not isinstance(payload, (bytes, bytearray)) or len(payload) > _MAX_CHECKSUM_BYTES:
+            raise LocalRuntimeError("download_failed", t("ollama.hash_unavailable"))
+        try:
+            text = bytes(payload).decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise LocalRuntimeError("download_failed", t("ollama.hash_unavailable")) from exc
+        verify_sha256(archive, name, text)
+
     def _api_get(self, path: str) -> tuple[int, bytes]:
         try:
             return self.http.get(f"{self.base_url}{path}", timeout=5)
@@ -630,6 +679,89 @@ def parse_pull_line(line: str) -> tuple[str, int, int, str]:
     return status, completed, total, error
 
 
+class _RedirectTrail(HTTPRedirectHandler):
+    """Remember redirect targets so the checksum stays on the same release."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.urls: list[str] = []
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self.urls.append(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def pinned_asset_url(redirects: list[str], original: str) -> str:
+    """GitHub ``/releases/download/<tag>/<file>`` from a redirect chain.
+
+    ``/releases/latest/download/<file>`` first redirects to the tagged asset
+    and then to the CDN. Only the tagged github.com URL pins the release.
+    A CDN host or any other host is ignored, and ``original`` is kept.
+    """
+    asked = original.split("?", 1)[0].rsplit("/", 1)[-1]
+    for candidate in redirects:
+        clean = candidate.split("?", 1)[0]
+        match = _RELEASE_ASSET.match(clean)
+        if match and match.group("name") == asked:
+            return clean
+    return original
+
+
+def checksum_url(asset_url: str) -> str:
+    """``sha256sum.txt`` on the same Ollama release as ``asset_url``."""
+    clean = asset_url.split("?", 1)[0]
+    match = _RELEASE_ASSET.match(clean)
+    if match:
+        tag = match.group("tag")
+        return f"https://github.com/ollama/ollama/releases/download/{tag}/{CHECKSUM_NAME}"
+    if clean.startswith(DOWNLOAD_ROOT):
+        return DOWNLOAD_ROOT + CHECKSUM_NAME
+    raise LocalRuntimeError("download_failed", t("ollama.hash_unavailable"))
+
+
+def parse_sha256sum(text: str, name: str) -> str | None:
+    """Lower-case sha256 for ``name`` in a GNU ``sha256sum`` listing."""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        digest, separator, rest = line.partition(" ")
+        if not separator or not _is_sha256_hex(digest):
+            continue
+        filename = rest.strip()
+        if filename.startswith("*"):
+            filename = filename[1:]
+        if filename.startswith("./") or filename.startswith(".\\"):
+            filename = filename[2:]
+        if filename == name:
+            return digest.lower()
+    return None
+
+
+def verify_sha256(archive: Path, name: str, checksum_text: str) -> None:
+    """Raise before unpacking when ``archive`` is not the published digest."""
+    expected = parse_sha256sum(checksum_text, name)
+    if expected is None:
+        raise LocalRuntimeError("download_failed", t("ollama.hash_unavailable"))
+    actual = _sha256_file(archive)
+    if not hmac.compare_digest(actual, expected):
+        raise LocalRuntimeError("download_failed", t("ollama.hash_mismatch"))
+
+
+def _is_sha256_hex(value: str) -> bool:
+    if len(value) != 64:
+        return False
+    return all(char in "0123456789abcdefABCDEF" for char in value)
+
+
+def _sha256_file(path: Path) -> str:
+    hasher = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
 def _looks_like_tags(payload: bytes) -> bool:
     try:
         data = json.loads(payload.decode("utf-8"))
@@ -641,8 +773,7 @@ def _looks_like_tags(payload: bytes) -> bool:
 def _extract(archive: Path, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     if archive.suffix == ".zip":
-        with zipfile.ZipFile(archive) as handle:
-            handle.extractall(dest)
+        _extract_zip(archive, dest)
         return
     if archive.suffix == ".zst":
         with (
@@ -654,6 +785,94 @@ def _extract(archive: Path, dest: Path) -> None:
         return
     with tarfile.open(archive, "r:*") as handle:
         handle.extractall(dest, filter="data")
+
+
+def _extract_zip(archive: Path, dest: Path) -> None:
+    """Unpack a zip without writing outside ``dest``.
+
+    ``ZipFile.extractall`` has no ``filter`` argument (unlike tar). Every
+    member goes through ``tarfile.data_filter`` — the same ``filter="data"``
+    tar extracts use — and is rejected when it is absolute, a link, or would
+    leave ``dest``. Nothing is written until every member has passed.
+    """
+    with zipfile.ZipFile(archive) as handle:
+        planned = [_plan_zip_member(info, dest) for info in handle.infolist()]
+        for info, target, is_dir in planned:
+            if is_dir:
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with handle.open(info, "r") as source, target.open("wb") as out:
+                shutil.copyfileobj(source, out)
+
+
+def _plan_zip_member(info: zipfile.ZipInfo, dest: Path) -> tuple[zipfile.ZipInfo, Path, bool]:
+    kind = stat.S_IFMT(info.external_attr >> 16)
+    if kind == stat.S_IFLNK:
+        link = tarfile.TarInfo(_normalize_zip_name(info.filename or "link"))
+        link.type = tarfile.SYMTYPE
+        link.linkname = link.name
+        raise tarfile.AbsoluteLinkError(link)
+    if kind not in (0, stat.S_IFREG, stat.S_IFDIR):
+        raise tarfile.FilterError(f"rejected zip member {info.filename!r}")
+    if not info.filename:
+        raise zipfile.BadZipFile("empty zip member name")
+    names: list[str] = []
+    for raw in (info.filename, info.orig_filename):
+        if raw and raw not in names:
+            names.append(raw)
+    for raw in names:
+        _zip_destination(raw, dest, directory=_zip_is_dir(info, raw))
+    target, is_dir = _zip_destination(
+        info.filename, dest, directory=_zip_is_dir(info, info.filename)
+    )
+    return info, target, is_dir
+
+
+def _zip_is_dir(info: zipfile.ZipInfo, name: str) -> bool:
+    return info.is_dir() or name.endswith("/") or name.endswith("\\")
+
+
+def _normalize_zip_name(name: str) -> str:
+    return name.replace("\\", "/")
+
+
+def _zip_name_is_absolute(name: str) -> bool:
+    if name.startswith("/"):
+        return True
+    head = name.split("/", 1)[0]
+    return len(head) >= 2 and head[0].isalpha() and head[1] == ":"
+
+
+def _zip_destination(name: str, dest: Path, *, directory: bool) -> tuple[Path, bool]:
+    if "\x00" in name:
+        raise tarfile.FilterError(f"rejected zip member {name!r}")
+    normalized = _normalize_zip_name(name)
+    member = tarfile.TarInfo(normalized)
+    is_dir = directory or normalized.endswith("/")
+    if is_dir:
+        member.type = tarfile.DIRTYPE
+    if _zip_name_is_absolute(normalized):
+        raise tarfile.AbsolutePathError(member)
+    filtered = tarfile.data_filter(member, os.fspath(dest))
+    if filtered is None:
+        raise tarfile.FilterError(f"rejected zip member {name!r}")
+    parts: list[str] = []
+    for part in _normalize_zip_name(filtered.name).split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise tarfile.OutsideDestinationError(member, os.fspath(dest))
+        parts.append(part)
+    root = dest.resolve()
+    if not parts:
+        if is_dir:
+            return root, True
+        raise zipfile.BadZipFile(f"empty zip member name: {name!r}")
+    target = root.joinpath(*parts).resolve()
+    if target == root or not target.is_relative_to(root):
+        raise tarfile.OutsideDestinationError(member, os.fspath(target))
+    return target, is_dir
 
 
 def _spawn_reader(proc: subprocess.Popen, sink: deque[str]) -> None:
