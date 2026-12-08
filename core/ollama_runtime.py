@@ -6,6 +6,7 @@ import atexit
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -14,7 +15,7 @@ import time
 import zipfile
 from collections import deque
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -41,6 +42,33 @@ ASSETS = {
     ("darwin", "arm64"): "ollama-darwin.tgz",
 }
 _MANAGED: list[subprocess.Popen] = []
+# PCI vendors Ollama can execute on: NVIDIA CUDA, AMD ROCm/Vulkan, Intel Vulkan.
+_VENDOR_BY_ID = {"10de": "nvidia", "1002": "amd", "8086": "intel"}
+_VEN_ID = re.compile(r"ven_([0-9a-f]{4})", re.IGNORECASE)
+_INTEL_NAME = re.compile(
+    r"\barc\b|iris|uhd graphics|hd graphics|intel(?:\(r\))? graphics",
+    re.IGNORECASE,
+)
+_AMD_NAME = re.compile(r"radeon|\bamd\b", re.IGNORECASE)
+_NVIDIA_NAME = re.compile(r"\b(?:nvidia|geforce|quadro|tesla|rtx|gtx)\b", re.IGNORECASE)
+# Inbox, remote and virtual adapters report a "GPU" but cannot run a model.
+_SOFTWARE_ADAPTERS = (
+    "basic display",
+    "basic render",
+    "remote display",
+    "remote desktop",
+    "hyper-v",
+    "indirect display",
+    "virtual display",
+    "vmware",
+    "virtualbox",
+    "parallels",
+    "citrix",
+    "qemu",
+    "virtio",
+    "standard vga",
+)
+_DISPLAY_CLASS = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
 
 
 def _shutdown_managed() -> None:
@@ -75,14 +103,178 @@ def asset_name(system: str | None = None, machine: str | None = None) -> str:
 def gpu_available(
     which: Callable[[str], str | None] | None = None,
     devices: list[Path] | None = None,
+    *,
+    system: str | None = None,
+    adapters: list[tuple[str, str]] | None = None,
 ) -> bool:
+    """True when Ollama has a GPU it can use on this machine.
+
+    NVIDIA (`nvidia-smi`) and AMD ROCm (`rocminfo`) count on every OS.
+    macOS uses Metal. Linux Intel, AMD and NVIDIA cards show up as
+    `/dev/dri` or `/dev/kfd`. Windows has neither node: Intel Arc and other
+    Vulkan GPUs are display adapters, so the adapter list is what finds them.
+    An explicit `devices` list is only the Linux device-node check (tests
+    pass `[]` to force "no GPU"). Software and remote adapters do not count.
+    """
     finder = which or shutil.which
     if finder("nvidia-smi") or finder("rocminfo"):
         return True
-    if devices is None and sys.platform == "darwin":
+    if devices is not None:
+        return any(path.exists() for path in devices)
+    platform_name = system or sys.platform
+    if platform_name == "darwin":
         return True
-    candidates = devices if devices is not None else [Path("/dev/kfd"), Path("/dev/dri")]
-    return any(path.exists() for path in candidates)
+    if platform_name == "win32":
+        return any(
+            _adapter_vendors(name, hardware_id) for name, hardware_id in _windows_adapters(adapters)
+        )
+    return any(path.exists() for path in (Path("/dev/kfd"), Path("/dev/dri")))
+
+
+def windows_vulkan_overrides(
+    env: Mapping[str, str],
+    *,
+    which: Callable[[str], str | None],
+    system: str,
+    adapters: list[tuple[str, str]] | None = None,
+) -> dict[str, str]:
+    """Env vars so a Windows Intel or AMD GPU is actually used.
+
+    Ollama leaves integrated GPUs out unless `OLLAMA_IGPU_ENABLE=1`. Arc 140T
+    on a Zenbook is one of those, and some builds also need `OLLAMA_VULKAN=1`
+    before the Vulkan backend starts. Values already set by the user stay as
+    they are. NVIDIA and ROCm are not touched, so CUDA and HIP stay in charge
+    there. macOS and Linux are unchanged.
+    """
+    if system != "win32":
+        return {}
+    if which("nvidia-smi") or which("rocminfo"):
+        return {}
+    vendors: set[str] = set()
+    for name, hardware_id in _windows_adapters(adapters):
+        vendors.update(_adapter_vendors(name, hardware_id))
+    if "nvidia" in vendors or not ({"intel", "amd"} & vendors):
+        return {}
+    extra: dict[str, str] = {}
+    if not str(env.get("OLLAMA_VULKAN") or "").strip():
+        extra["OLLAMA_VULKAN"] = "1"
+    if not str(env.get("OLLAMA_IGPU_ENABLE") or "").strip():
+        extra["OLLAMA_IGPU_ENABLE"] = "1"
+    return extra
+
+
+def _windows_adapters(adapters: list[tuple[str, str]] | None) -> list[tuple[str, str]]:
+    if adapters is not None:
+        return adapters
+    try:
+        return _windows_display_adapters()
+    except OSError:
+        return []
+
+
+def _adapter_vendors(name: str, hardware_id: str) -> set[str]:
+    if _software_adapter(name):
+        return set()
+    found = {
+        vendor
+        for vendor in (
+            _VENDOR_BY_ID.get(match.group(1).lower()) for match in _VEN_ID.finditer(hardware_id)
+        )
+        if vendor
+    }
+    if found:
+        return found
+    folded = name or ""
+    vendors: set[str] = set()
+    if _INTEL_NAME.search(folded):
+        vendors.add("intel")
+    if _AMD_NAME.search(folded):
+        vendors.add("amd")
+    if _NVIDIA_NAME.search(folded):
+        vendors.add("nvidia")
+    return vendors
+
+
+def _software_adapter(name: str) -> bool:
+    folded = name.casefold()
+    return any(marker in folded for marker in _SOFTWARE_ADAPTERS)
+
+
+def _adapters_from_records(
+    records: list[tuple[str, dict[str, list[str]]]],
+) -> list[tuple[str, str]]:
+    adapters: list[tuple[str, str]] = []
+    for key_name, values in records:
+        if not key_name.isdigit():
+            continue
+        description = [item for item in (values.get("DriverDesc") or []) if item]
+        hardware_ids = [
+            item
+            for item in (values.get("MatchingDeviceId") or []) + (values.get("HardwareID") or [])
+            if item
+        ]
+        label = description[0] if description else ""
+        hardware_id = " ".join(hardware_ids)
+        if not label and not hardware_id:
+            continue
+        adapters.append((label, hardware_id))
+    return adapters
+
+
+def _windows_display_adapters() -> list[tuple[str, str]]:
+    try:
+        import winreg
+    except ImportError:
+        return []
+    access = winreg.KEY_READ | getattr(winreg, "KEY_WOW64_64KEY", 0)
+    try:
+        root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _DISPLAY_CLASS, 0, access)
+    except OSError:
+        return []
+    records: list[tuple[str, dict[str, list[str]]]] = []
+    try:
+        index = 0
+        while True:
+            try:
+                key_name = winreg.EnumKey(root, index)
+            except OSError:
+                break
+            index += 1
+            try:
+                sub = winreg.OpenKey(root, key_name, 0, access)
+            except OSError:
+                continue
+            try:
+                records.append(
+                    (
+                        key_name,
+                        {
+                            "DriverDesc": _reg_strings(sub, "DriverDesc"),
+                            "MatchingDeviceId": _reg_strings(sub, "MatchingDeviceId"),
+                            "HardwareID": _reg_strings(sub, "HardwareID"),
+                        },
+                    )
+                )
+            finally:
+                sub.Close()
+    finally:
+        root.Close()
+    return _adapters_from_records(records)
+
+
+def _reg_strings(key: object, name: str) -> list[str]:
+    import winreg
+
+    try:
+        value, _kind = winreg.QueryValueEx(key, name)
+    except OSError:
+        return []
+    if isinstance(value, str):
+        text = value.strip()
+        return [text] if text else []
+    if isinstance(value, (list, tuple)):
+        return [str(item).strip() for item in value if str(item).strip()]
+    return []
 
 
 class UrllibClient:
@@ -164,6 +356,9 @@ class OllamaRuntime:
         popen: Callable | None = None,
         which: Callable[[str], str | None] | None = None,
         gpu: Callable[[], bool] | None = None,
+        *,
+        system: str | None = None,
+        adapters: list[tuple[str, str]] | None = None,
     ):
         self.home = Path(home) if home else default_ollama_home()
         self._models = Path(models_dir) if models_dir else default_models_dir()
@@ -171,7 +366,11 @@ class OllamaRuntime:
         self.http = http or UrllibClient()
         self._popen = popen or subprocess.Popen
         self._which = which or shutil.which
-        self._gpu = gpu or (lambda: gpu_available(self._which))
+        self._system = system or sys.platform
+        self._adapters = adapters
+        self._gpu = gpu or (
+            lambda: gpu_available(self._which, system=self._system, adapters=self._adapters)
+        )
         self._proc: subprocess.Popen | None = None
         self._log: deque[str] = deque(maxlen=400)
 
@@ -259,6 +458,14 @@ class OllamaRuntime:
         env = os.environ.copy()
         env["OLLAMA_MODELS"] = str(self._models)
         env["OLLAMA_HOST"] = self.base_url.replace("http://", "").replace("https://", "")
+        env.update(
+            windows_vulkan_overrides(
+                env,
+                which=self._which,
+                system=self._system,
+                adapters=self._adapters,
+            )
+        )
         try:
             proc = self._popen(
                 [str(binary), "serve"],
