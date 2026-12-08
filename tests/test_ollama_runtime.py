@@ -1,8 +1,11 @@
 """Ollama manager logic with HTTP, downloads and processes mocked."""
 
+import hashlib
 import io
 import json
+import stat
 import tarfile
+import zipfile
 from pathlib import Path
 from urllib.error import URLError
 
@@ -11,6 +14,7 @@ import zstandard
 
 from core.local_runtime import (
     LibraryModel,
+    LocalRuntimeError,
     ModelTag,
     assess_fit,
     catalog_entry,
@@ -21,12 +25,18 @@ from core.local_runtime import (
     parse_library_html,
 )
 from core.ollama_runtime import (
+    CHECKSUM_NAME,
+    DOWNLOAD_ROOT,
     OllamaRuntime,
     _extract,
     asset_name,
+    checksum_url,
     gpu_available,
     open_runtime,
     parse_pull_line,
+    parse_sha256sum,
+    pinned_asset_url,
+    verify_sha256,
 )
 
 
@@ -43,6 +53,9 @@ class FakeHttp:
         self.pull = []
         self.archive = b""
         self.downloads = []
+        self.reads = []
+        self.pinned_url = None
+        self.checksum_body = b""
 
     def get(self, url, timeout=5):
         if url not in self.gets:
@@ -68,12 +81,19 @@ class FakeHttp:
     def download(self, url, dest, on_progress, cancel):
         self.downloads.append(url)
         if cancel():
-            from core.local_runtime import LocalRuntimeError
-
             raise LocalRuntimeError("download_failed", "Загрузка отменена.")
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(self.archive)
         on_progress("Скачиваю Ollama", len(self.archive), len(self.archive))
+        return self.pinned_url
+
+    def read_bytes(self, url, timeout=60):
+        self.reads.append(url)
+        if isinstance(self.checksum_body, BaseException):
+            raise self.checksum_body
+        if isinstance(self.checksum_body, str):
+            return self.checksum_body.encode("utf-8")
+        return self.checksum_body
 
 
 class FakeProc:
@@ -287,15 +307,12 @@ def test_port_busy_and_missing_binary(tmp_path):
     assert missing.value.code == "binary_missing"
 
 
-def test_installs_archive_without_touching_a_system_binary(tmp_path):
-    http = FakeHttp()
+def _archive_bytes(name: str) -> bytes:
     buffer = io.BytesIO()
-    name = asset_name()
     if name.endswith(".zip"):
-        import zipfile
-
         with zipfile.ZipFile(buffer, "w") as archive:
-            archive.writestr("ollama.exe", "binary")
+            archive.writestr("ollama.exe", b"binary")
+            archive.writestr("lib/ollama/x.dll", b"dll")
     else:
         mode = "w" if name.endswith(".zst") else "w:gz"
         with tarfile.open(fileobj=buffer, mode=mode) as archive:
@@ -305,15 +322,29 @@ def test_installs_archive_without_touching_a_system_binary(tmp_path):
             info.mode = 0o755
             archive.addfile(info, io.BytesIO(payload))
     payload = buffer.getvalue()
-    http.archive = (
-        zstandard.ZstdCompressor().compress(payload) if name.endswith(".zst") else payload
-    )
+    if name.endswith(".zst"):
+        return zstandard.ZstdCompressor().compress(payload)
+    return payload
+
+
+def _matching_checksum(name: str, payload: bytes) -> str:
+    digest = hashlib.sha256(payload).hexdigest()
+    return f"{digest}  ./{name}\n"
+
+
+def test_installs_archive_without_touching_a_system_binary(tmp_path):
+    http = FakeHttp()
+    name = asset_name()
+    http.archive = _archive_bytes(name)
+    http.checksum_body = _matching_checksum(name, http.archive)
     runtime = OllamaRuntime(home=tmp_path, http=http, gpu=lambda: True)
     runtime.install(lambda *_args: None, lambda: False)
     marker = (tmp_path / ".ulei-managed").read_text(encoding="utf-8")
     assert Path(marker).is_file()
     assert Path(marker).name.startswith("ollama")
-    assert http.downloads[0].endswith(asset_name())
+    assert http.downloads[0].endswith(name)
+    assert http.reads == [DOWNLOAD_ROOT + CHECKSUM_NAME]
+    assert not (tmp_path / name).exists()
 
 
 def test_list_delete_warmup(tmp_path):
@@ -355,3 +386,189 @@ def test_zstandard_archive_keeps_extraction_inside_destination(tmp_path):
 
 def test_available_memory_reports_physical_memory():
     assert OllamaRuntime().ram_free() > 0
+
+
+def test_parse_sha256sum_uses_the_official_listing_format():
+    rocm = "ab" * 32
+    windows = "cd" * 32
+    linux = "ef" * 32
+    listing = (
+        f"{rocm}  ./ollama-windows-amd64-rocm.zip\n"
+        f"{windows}  ./ollama-windows-amd64.zip\n"
+        f"{linux} *ollama-linux-amd64.tar.zst\n"
+        "# comment\n"
+        "not-a-hash  ./ollama-darwin.tgz\n"
+    )
+    assert parse_sha256sum(listing, "ollama-windows-amd64.zip") == windows
+    assert parse_sha256sum(listing, "ollama-linux-amd64.tar.zst") == linux
+    assert parse_sha256sum(listing, "ollama-windows-amd64-rocm.zip") == rocm
+    assert parse_sha256sum(listing, "ollama-darwin.tgz") is None
+    assert parse_sha256sum(listing, "ollama-windows-amd64.zip.evil") is None
+
+
+def test_verify_sha256_accepts_a_match_and_rejects_a_mismatch(tmp_path):
+    archive = tmp_path / "ollama-linux-amd64.tar.zst"
+    archive.write_bytes(b"ollama-bytes")
+    digest = hashlib.sha256(b"ollama-bytes").hexdigest()
+    verify_sha256(archive, archive.name, f"{digest}  ./{archive.name}\n")
+    with pytest.raises(LocalRuntimeError) as mismatch:
+        verify_sha256(archive, archive.name, f"{'ab' * 32}  ./{archive.name}\n")
+    assert mismatch.value.code == "download_failed"
+    assert "не совпала" in str(mismatch.value)
+    with pytest.raises(LocalRuntimeError) as missing:
+        verify_sha256(archive, archive.name, f"{digest}  ./other-file.tar.zst\n")
+    assert "sha256sum.txt" in str(missing.value)
+    assert "не совпала" not in str(missing.value)
+
+
+def test_checksum_url_stays_on_the_release_that_was_downloaded():
+    name = "ollama-linux-amd64.tar.zst"
+    latest = DOWNLOAD_ROOT + name
+    tagged = f"https://github.com/ollama/ollama/releases/download/v0.40.21/{name}"
+    cdn = "https://release-assets.githubusercontent.com/github-production-release-asset/1"
+    evil = f"https://evil.example/ollama/ollama/releases/download/v0.40.21/{name}"
+    assert pinned_asset_url([tagged, cdn], latest) == tagged
+    assert checksum_url(tagged) == (
+        "https://github.com/ollama/ollama/releases/download/v0.40.21/" + CHECKSUM_NAME
+    )
+    assert pinned_asset_url([cdn, evil], latest) == latest
+    assert checksum_url(latest) == DOWNLOAD_ROOT + CHECKSUM_NAME
+    assert (
+        pinned_asset_url(
+            ["https://github.com/ollama/ollama/releases/download/v0.40.21/other.zip"],
+            latest,
+        )
+        == latest
+    )
+
+
+def test_install_zip_accepts_matching_checksum(tmp_path, monkeypatch):
+    name = "ollama-windows-amd64.zip"
+    monkeypatch.setattr("core.ollama_runtime.asset_name", lambda system=None, machine=None: name)
+    http = FakeHttp()
+    http.archive = _archive_bytes(name)
+    http.checksum_body = _matching_checksum(name, http.archive)
+    http.pinned_url = f"https://github.com/ollama/ollama/releases/download/v0.40.21/{name}"
+    runtime = OllamaRuntime(home=tmp_path, http=http, gpu=lambda: True)
+    runtime.install(lambda *_args: None, lambda: False)
+    assert (tmp_path / "ollama.exe").read_bytes() == b"binary"
+    assert (tmp_path / "lib" / "ollama" / "x.dll").read_bytes() == b"dll"
+    assert http.reads == [
+        "https://github.com/ollama/ollama/releases/download/v0.40.21/" + CHECKSUM_NAME
+    ]
+    assert not (tmp_path / name).exists()
+
+
+def test_install_does_not_unpack_when_checksum_mismatches(tmp_path, monkeypatch):
+    name = "ollama-windows-amd64.zip"
+    monkeypatch.setattr("core.ollama_runtime.asset_name", lambda system=None, machine=None: name)
+    http = FakeHttp()
+    http.archive = _archive_bytes(name)
+    http.checksum_body = f"{'ab' * 32}  ./{name}\n"
+    runtime = OllamaRuntime(home=tmp_path, http=http, gpu=lambda: True)
+    with pytest.raises(LocalRuntimeError) as caught:
+        runtime.install(lambda *_args: None, lambda: False)
+    assert caught.value.code == "download_failed"
+    assert "не совпала" in str(caught.value)
+    assert "не распакован" in str(caught.value)
+    assert not (tmp_path / "ollama.exe").exists()
+    assert not (tmp_path / "lib").exists()
+    assert not (tmp_path / name).exists()
+
+
+def test_install_does_not_unpack_when_checksum_is_missing(tmp_path, monkeypatch):
+    name = "ollama-darwin.tgz"
+    monkeypatch.setattr("core.ollama_runtime.asset_name", lambda system=None, machine=None: name)
+    http = FakeHttp()
+    http.archive = _archive_bytes(name)
+    http.checksum_body = URLError("offline")
+    runtime = OllamaRuntime(home=tmp_path, http=http, gpu=lambda: True)
+    with pytest.raises(LocalRuntimeError) as offline:
+        runtime.install(lambda *_args: None, lambda: False)
+    assert "sha256sum.txt" in str(offline.value)
+    assert not (tmp_path / "ollama").exists()
+
+    http.reads.clear()
+    digest = hashlib.sha256(http.archive).hexdigest()
+    http.checksum_body = f"{digest}  ./ollama-darwin.tgz.evil\n"
+    with pytest.raises(LocalRuntimeError) as missing:
+        runtime.install(lambda *_args: None, lambda: False)
+    assert "sha256sum.txt" in str(missing.value)
+    assert "не совпала" not in str(missing.value)
+    assert not (tmp_path / "ollama").exists()
+    assert not (tmp_path / name).exists()
+
+
+def test_zip_extract_treats_windows_backslashes_as_separators(tmp_path):
+    archive = tmp_path / "ollama-windows-amd64.zip"
+    dest = tmp_path / "runtime"
+    with zipfile.ZipFile(archive, "w") as handle:
+        handle.writestr("ollama.exe", b"binary")
+        handle.writestr("lib\\ollama\\x.dll", b"dll")
+    _extract(archive, dest)
+    assert (dest / "ollama.exe").read_bytes() == b"binary"
+    assert (dest / "lib" / "ollama" / "x.dll").read_bytes() == b"dll"
+
+
+def test_zip_extract_keeps_nested_files_inside_destination(tmp_path):
+    archive = tmp_path / "ollama-windows-amd64.zip"
+    dest = tmp_path / "runtime"
+    with zipfile.ZipFile(archive, "w") as handle:
+        handle.writestr("ollama.exe", b"binary")
+        handle.writestr("lib/ollama/", b"")
+        handle.writestr("lib/ollama/x.dll", b"dll")
+    _extract(archive, dest)
+    assert (dest / "ollama.exe").read_bytes() == b"binary"
+    assert (dest / "lib" / "ollama" / "x.dll").read_bytes() == b"dll"
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        "../outside",
+        "foo/../../outside",
+        "/tmp/outside",
+        "..\\..\\outside",
+        "C:/Windows/outside",
+        "C:outside",
+        "//server/share/outside",
+    ],
+)
+def test_zip_extract_rejects_members_outside_destination(tmp_path, member):
+    archive = tmp_path / "ollama-windows-amd64.zip"
+    dest = tmp_path / "runtime"
+    with zipfile.ZipFile(archive, "w") as handle:
+        handle.writestr("ollama.exe", b"binary")
+        handle.writestr(member, b"pwned")
+    with pytest.raises(tarfile.FilterError):
+        _extract(archive, dest)
+    assert not (tmp_path / "outside").exists()
+    assert list(dest.rglob("*")) == []
+
+
+def test_zip_extract_rejects_symlink_member(tmp_path):
+    archive = tmp_path / "ollama-windows-amd64.zip"
+    dest = tmp_path / "runtime"
+    info = zipfile.ZipInfo("escape")
+    info.external_attr = (stat.S_IFLNK | 0o777) << 16
+    with zipfile.ZipFile(archive, "w") as handle:
+        handle.writestr(info, b"../outside")
+    with pytest.raises(tarfile.FilterError):
+        _extract(archive, dest)
+    assert not (tmp_path / "outside").exists()
+    assert not (dest / "escape").exists()
+    assert list(dest.rglob("*")) == []
+
+
+def test_zip_extract_rejects_member_through_symlinked_directory(tmp_path):
+    dest = tmp_path / "runtime"
+    outside = tmp_path / "outside"
+    dest.mkdir()
+    outside.mkdir()
+    (dest / "lib").symlink_to(outside, target_is_directory=True)
+    archive = tmp_path / "ollama-windows-amd64.zip"
+    with zipfile.ZipFile(archive, "w") as handle:
+        handle.writestr("lib/pwned.txt", b"pwned")
+    with pytest.raises(tarfile.FilterError):
+        _extract(archive, dest)
+    assert not (outside / "pwned.txt").exists()
