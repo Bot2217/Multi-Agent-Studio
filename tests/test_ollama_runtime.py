@@ -22,11 +22,13 @@ from core.local_runtime import (
 )
 from core.ollama_runtime import (
     OllamaRuntime,
+    _adapters_from_records,
     _extract,
     asset_name,
     gpu_available,
     open_runtime,
     parse_pull_line,
+    windows_vulkan_overrides,
 )
 
 
@@ -196,6 +198,230 @@ def test_gpu_check_can_be_forced_off():
         gpu_available(which=lambda name: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else None)
         is True
     )
+    assert (
+        gpu_available(which=lambda name: "/usr/bin/rocminfo" if name == "rocminfo" else None)
+        is True
+    )
+
+
+def _no_gpu_tool(_name: str) -> None:
+    return None
+
+
+def test_gpu_detection_keeps_metal_drm_and_cuda():
+    assert gpu_available(which=_no_gpu_tool, system="darwin") is True
+    assert gpu_available(which=_no_gpu_tool, system="linux", devices=[]) is False
+    node = Path(__file__).parent
+    assert gpu_available(which=_no_gpu_tool, system="linux", devices=[node]) is True
+    assert gpu_available(which=_no_gpu_tool, system="win32", devices=[], adapters=[]) is False
+
+
+def test_windows_intel_arc_and_other_vulkan_gpus_count():
+    arc = ("Intel(R) Arc(TM) 140T GPU", r"PCI\VEN_8086&DEV_64A0")
+    assert gpu_available(which=_no_gpu_tool, system="win32", adapters=[arc]) is True
+    assert (
+        gpu_available(
+            which=_no_gpu_tool,
+            system="win32",
+            adapters=[("Intel(R) Arc(TM) 140T GPU", "")],
+        )
+        is True
+    )
+    assert (
+        gpu_available(
+            which=_no_gpu_tool,
+            system="win32",
+            adapters=[("Intel(R) Graphics", r"PCI\VEN_8086&DEV_64A0")],
+        )
+        is True
+    )
+    assert (
+        gpu_available(
+            which=_no_gpu_tool,
+            system="win32",
+            adapters=[("Intel(R) Iris(R) Xe Graphics", r"PCI\VEN_8086&DEV_9A49")],
+        )
+        is True
+    )
+    assert (
+        gpu_available(
+            which=_no_gpu_tool,
+            system="win32",
+            adapters=[("AMD Radeon RX 7800 XT", r"PCI\VEN_1002&DEV_747E")],
+        )
+        is True
+    )
+    assert (
+        gpu_available(
+            which=_no_gpu_tool,
+            system="win32",
+            adapters=[("NVIDIA GeForce RTX 4060 Laptop GPU", r"PCI\VEN_10DE&DEV_28E0")],
+        )
+        is True
+    )
+    mixed = [
+        ("Microsoft Remote Display Adapter", ""),
+        arc,
+    ]
+    assert gpu_available(which=_no_gpu_tool, system="win32", adapters=mixed) is True
+
+
+def test_windows_without_a_real_gpu_stays_on_cpu():
+    basic = [("Microsoft Basic Display Adapter", "")]
+    assert gpu_available(which=_no_gpu_tool, system="win32", adapters=basic) is False
+    assert (
+        gpu_available(
+            which=_no_gpu_tool,
+            system="win32",
+            adapters=[("Microsoft Basic Display Adapter", r"PCI\VEN_8086&DEV_64A0")],
+        )
+        is False
+    )
+    assert (
+        gpu_available(
+            which=_no_gpu_tool,
+            system="win32",
+            adapters=[("Microsoft Hyper-V Video", "")],
+        )
+        is False
+    )
+    assert (
+        gpu_available(
+            which=_no_gpu_tool,
+            system="win32",
+            adapters=[("VMware SVGA 3D", r"PCI\VEN_15AD&DEV_0405")],
+        )
+        is False
+    )
+    assert gpu_available(which=_no_gpu_tool, system="win32", adapters=[]) is False
+    assert (
+        gpu_available(
+            which=_no_gpu_tool,
+            system="win32",
+            adapters=[("Qualcomm(R) Adreno(TM) GPU", r"PCI\VEN_5143&DEV_1234")],
+        )
+        is False
+    )
+
+
+def test_windows_adapter_reader_returns_a_list():
+    from core.ollama_runtime import _windows_display_adapters
+
+    found = _windows_display_adapters()
+    assert isinstance(found, list)
+    assert all(len(item) == 2 for item in found)
+
+
+def test_display_class_records_skip_non_adapters():
+    records = [
+        ("Properties", {"DriverDesc": ["not an adapter"]}),
+        (
+            "0000",
+            {
+                "DriverDesc": ["Intel(R) Arc(TM) 140T GPU"],
+                "MatchingDeviceId": [r"PCI\VEN_8086&DEV_64A0"],
+                "HardwareID": [r"PCI\VEN_8086&DEV_64A0", ""],
+            },
+        ),
+        ("0001", {}),
+    ]
+    assert _adapters_from_records(records) == [
+        ("Intel(R) Arc(TM) 140T GPU", r"PCI\VEN_8086&DEV_64A0 PCI\VEN_8086&DEV_64A0")
+    ]
+
+
+def test_probe_hides_cpu_note_for_intel_arc_and_keeps_it_otherwise(tmp_path):
+    arc = OllamaRuntime(
+        home=tmp_path / "arc",
+        http=FakeHttp(),
+        which=_no_gpu_tool,
+        system="win32",
+        adapters=[("Intel(R) Arc(TM) 140T GPU", r"PCI\VEN_8086&DEV_64A0")],
+    )
+    assert arc.probe().gpu_note == ""
+    missing = OllamaRuntime(
+        home=tmp_path / "cpu",
+        http=FakeHttp(),
+        which=_no_gpu_tool,
+        system="win32",
+        adapters=[("Microsoft Basic Display Adapter", "")],
+    )
+    assert missing.probe().gpu_note == message_for("no_gpu")
+
+
+def test_windows_vulkan_env_is_only_for_intel_and_amd():
+    arc = [("Intel(R) Arc(TM) 140T GPU", r"PCI\VEN_8086&DEV_64A0")]
+    enabled = windows_vulkan_overrides({}, which=_no_gpu_tool, system="win32", adapters=arc)
+    assert enabled == {"OLLAMA_VULKAN": "1", "OLLAMA_IGPU_ENABLE": "1"}
+    kept = windows_vulkan_overrides(
+        {"OLLAMA_VULKAN": "0", "OLLAMA_IGPU_ENABLE": "0"},
+        which=_no_gpu_tool,
+        system="win32",
+        adapters=arc,
+    )
+    assert kept == {}
+    amd = [("AMD Radeon(TM) Graphics", r"PCI\VEN_1002&DEV_1900")]
+    assert windows_vulkan_overrides({}, which=_no_gpu_tool, system="win32", adapters=amd) == {
+        "OLLAMA_VULKAN": "1",
+        "OLLAMA_IGPU_ENABLE": "1",
+    }
+    hybrid = [
+        ("NVIDIA GeForce RTX 4060", r"PCI\VEN_10DE&DEV_2882"),
+        ("Intel(R) Arc(TM) Graphics", r"PCI\VEN_8086&DEV_A780"),
+    ]
+    assert windows_vulkan_overrides({}, which=_no_gpu_tool, system="win32", adapters=hybrid) == {}
+    assert (
+        windows_vulkan_overrides(
+            {},
+            which=lambda name: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else None,
+            system="win32",
+            adapters=arc,
+        )
+        == {}
+    )
+    assert windows_vulkan_overrides({}, which=_no_gpu_tool, system="linux", adapters=arc) == {}
+    assert windows_vulkan_overrides({}, which=_no_gpu_tool, system="darwin", adapters=arc) == {}
+    assert (
+        windows_vulkan_overrides(
+            {},
+            which=_no_gpu_tool,
+            system="win32",
+            adapters=[("Microsoft Basic Display Adapter", "")],
+        )
+        == {}
+    )
+
+
+def test_managed_windows_server_receives_arc_vulkan_env(tmp_path, monkeypatch):
+    monkeypatch.delenv("OLLAMA_VULKAN", raising=False)
+    monkeypatch.delenv("OLLAMA_IGPU_ENABLE", raising=False)
+    http = FakeHttp()
+    binary = tmp_path / "ollama.exe"
+    binary.write_text("", encoding="utf-8")
+    (tmp_path / ".ulei-managed").write_text(str(binary), encoding="utf-8")
+    seen = {}
+
+    def popen(cmd, **kwargs):
+        seen["cmd"] = cmd
+        seen["env"] = kwargs["env"]
+        http.gets["http://127.0.0.1:11434/api/tags"] = (200, b'{"models":[]}')
+        return FakeProc()
+
+    runtime = OllamaRuntime(
+        home=tmp_path,
+        models_dir=tmp_path / "models",
+        http=http,
+        popen=popen,
+        which=_no_gpu_tool,
+        system="win32",
+        adapters=[("Intel(R) Arc(TM) 140T GPU", r"PCI\VEN_8086&DEV_64A0")],
+    )
+    state = runtime.ensure_running()
+    assert state.running
+    assert state.gpu_note == ""
+    assert seen["cmd"][1] == "serve"
+    assert seen["env"]["OLLAMA_VULKAN"] == "1"
+    assert seen["env"]["OLLAMA_IGPU_ENABLE"] == "1"
 
 
 def test_pull_line_and_cancel(tmp_path):
